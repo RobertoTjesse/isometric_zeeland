@@ -1,0 +1,5 @@
+data/raw/
+data/3dbag/_tilesets/
+.DS_Store
+node_modules/
+__pycache__/
