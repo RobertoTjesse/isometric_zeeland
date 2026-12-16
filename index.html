@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Isometrisch Zeeland · Vlissingen &amp; Middelburg</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --papier:#efe6d3; --inkt:#4a3a2a; --rand:#d6c6a6; --kaart:#fbf6ea; --accent:#b0603f; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; min-height:100%; background:var(--papier); color:var(--inkt);
+    font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { background:radial-gradient(ellipse at 50% 40%, #f4ecdc 0%, var(--papier) 60%, #e6d9bf 100%) fixed; }
+  main { max-width:1040px; margin:0 auto; padding:56px 22px 28px; }
+  h1 { margin:0 0 6px; font:600 34px/1.15 Georgia, "Times New Roman", serif; letter-spacing:.2px; }
+  .sub { margin:0 0 34px; opacity:.78; max-width:640px; }
+  .kaarten { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:22px; }
+  a.kaart { display:block; color:inherit; text-decoration:none; background:var(--kaart); border:1px solid var(--rand);
+    border-radius:16px; overflow:hidden; box-shadow:0 6px 22px rgba(90,64,40,.12); transition:transform .15s ease, box-shadow .15s ease; }
+  a.kaart:hover { transform:translateY(-3px); box-shadow:0 10px 28px rgba(90,64,40,.2); }
+  .beeld { aspect-ratio:16/10; background:#e8dcc4 center/cover no-repeat; border-bottom:1px solid var(--rand); }
+  .beeld img { width:100%; height:100%; object-fit:cover; display:block; }
+  .tekst { padding:16px 18px 18px; }
+  .tekst h2 { margin:0 0 4px; font:600 24px Georgia, serif; }
+  .tekst p { margin:0; font-size:14px; opacity:.8; }
+  .tekst .ga { display:inline-block; margin-top:10px; color:var(--accent); font-weight:600; }
+  footer { margin-top:38px; padding-top:14px; border-top:1px solid var(--rand); font-size:12px; opacity:.78; }
+  footer a { color:inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Isometrisch Zeeland</h1>
+  <p class="sub">Twee miniatuursteden op Walcheren in 3D: elk pand uit de 3DBAG, met water, wegen en groen uit de BGT
+    en de gemeentelijke bomen. Verschuif, zoom en draai in stappen van 45°.</p>
+
+  <div class="kaarten">
+    <a class="kaart" href="vlissingen/index.html">
+      <div class="beeld"><img src="docs/hero_vlissingen.png" alt="Isometrische kaart van Vlissingen" loading="lazy" onerror="this.remove()"></div>
+      <div class="tekst">
+        <h2>Vlissingen</h2>
+        <p>Boulevard, oude binnenstad en havens aan de Westerschelde · 23 3DBAG-tegels.</p>
+        <span class="ga">Open de kaart →</span>
+      </div>
+    </a>
+    <a class="kaart" href="middelburg/index.html">
+      <div class="beeld"><img src="docs/hero_middelburg.png" alt="Isometrische kaart van Middelburg" loading="lazy" onerror="this.remove()"></div>
+      <div class="tekst">
+        <h2>Middelburg</h2>
+        <p>Abdij en Lange Jan, de singels en het Kanaal door Walcheren · 26 3DBAG-tegels.</p>
+        <span class="ga">Open de kaart →</span>
+      </div>
+    </a>
+  </div>
+
+  <footer>
+    Bronnen: gebouwen LoD2.2 — <a href="https://3dbag.nl">3DBAG</a> (CC BY 4.0) ·
+    water/wegen/groen — <a href="https://www.pdok.nl">PDOK BGT</a> (CC0) ·
+    bomen — Bomen Zeeland ·
+    weergave met <a href="https://threejs.org">three.js</a>.
+  </footer>
+</main>
+</body>
+</html>

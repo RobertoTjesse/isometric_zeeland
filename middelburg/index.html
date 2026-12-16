@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Middelburg · isometrische kaart</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --papier:#efe6d3; --inkt:#4a3a2a; --rand:#d6c6a6; --kaart:#fbf6ea; --accent:#b0603f; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--papier); color:var(--inkt);
+    font:14px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #lienzo { position:fixed; inset:0; display:block; touch-action:none; cursor:grab; }
+  #lienzo:active { cursor:grabbing; }
+  #vineta { position:fixed; inset:0; pointer-events:none;
+    background:radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 58%, rgba(120,88,52,.16) 88%, rgba(98,70,40,.28) 100%); }
+  #hud { position:fixed; top:14px; left:14px; max-width:min(440px, calc(100vw - 28px)); padding:12px 14px 10px;
+    background:rgba(251,246,234,.93); border:1px solid var(--rand); border-radius:12px;
+    box-shadow:0 4px 18px rgba(90,64,40,.14); }
+  #hud h1 { margin:0 0 2px; font:600 18px/1.2 Georgia, "Times New Roman", serif; letter-spacing:.2px; }
+  #hud .hint { margin:0 0 9px; font-size:12px; opacity:.72; }
+  #hud .knoppen { display:flex; flex-wrap:wrap; gap:6px; }
+  #hud button, #hud a.terug { appearance:none; border:1px solid var(--rand); background:#fffdf7; color:var(--inkt);
+    border-radius:8px; padding:5px 9px; font:inherit; font-size:13px; cursor:pointer; text-decoration:none; }
+  #hud button:hover, #hud a.terug:hover { background:#f6eedc; }
+  #hud #bIzq, #hud #bDer { font-size:18px; line-height:1; padding:3px 10px 5px; }
+  #hud button.on { background:#e9d6b4; border-color:#c4a77a; box-shadow:inset 0 1px 2px rgba(90,64,40,.18); }
+  #hud .onder { margin-top:9px; font-size:12px; }
+  #aviso { display:none; margin-top:8px; font-size:12px; color:var(--accent); }
+  #brujula { position:fixed; right:16px; bottom:34px; width:62px; height:62px; pointer-events:none;
+    background:rgba(251,246,234,.9); border:1px solid var(--rand); border-radius:50%;
+    box-shadow:0 3px 12px rgba(90,64,40,.14); }
+  #norte { width:100%; height:100%; transition:transform .08s linear; }
+  #creditos { position:fixed; left:0; right:0; bottom:0; padding:4px 12px; font-size:11px; text-align:right;
+    color:rgba(74,58,42,.78); background:linear-gradient(transparent, rgba(239,230,211,.85)); pointer-events:none; }
+  #carga { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    background:var(--papier); transition:opacity .6s ease; z-index:10; }
+  #carga.weg { opacity:0; pointer-events:none; }
+  #carga .doos { width:min(340px, 80vw); text-align:center; }
+  #carga h2 { margin:0 0 12px; font:600 20px Georgia, serif; }
+  #carga .balk { height:8px; border-radius:6px; background:#e2d4b8; overflow:hidden; }
+  #loadBar { height:100%; width:0%; background:var(--accent); transition:width .25s ease; }
+  #loadTxt { margin-top:8px; font-size:12px; opacity:.75; min-height:1.3em; }
+  @media (max-width: 560px) { #hud h1 { font-size:16px; } #creditos { font-size:10px; text-align:left; padding-right:90px; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body data-city="middelburg">
+<div id="vineta"></div>
+
+<div id="hud">
+  <h1>Middelburg · isometrische kaart</h1>
+  <p class="hint">Slepen = verschuiven · scrollen/knijpen = zoomen · Q/E = draaien</p>
+  <div class="knoppen">
+    <button id="bIzq" title="45° linksom draaien (Q)">⟲</button>
+    <button id="bDer" title="45° rechtsom draaien (E)">⟳</button>
+    <button id="bEncajar" title="Hele kaart in beeld (F)">Passend</button>
+    <button id="bArboles" title="Bomen tonen/verbergen">Bomen</button>
+    <button id="bBordes" title="Lijnranden tonen/verbergen">Randen</button>
+    <button id="bSombras" title="Schaduwen aan/uit">Schaduwen</button>
+    <button id="bPNG" title="Huidige weergave opslaan als PNG">PNG ↓</button>
+  </div>
+  <div class="onder"><a class="terug" href="../index.html">← Overzicht</a></div>
+  <div id="aviso"></div>
+</div>
+
+<div id="brujula" title="Noorden">
+  <svg id="norte" viewBox="-32 -32 64 64" aria-label="Kompas">
+    <circle r="27" fill="none" stroke="#c9b48f" stroke-width="1"/>
+    <path d="M0,-24 L7,2 L0,-3 L-7,2 Z" fill="#b0603f"/>
+    <path d="M0,24 L7,-2 L0,3 L-7,-2 Z" fill="#cdbb9c"/>
+    <text x="0" y="-11" text-anchor="middle" font-size="9" font-weight="700" fill="#fffaf0" font-family="Georgia, serif" dy="0">N</text>
+  </svg>
+</div>
+
+<div id="creditos">Gebouwen LoD2: 3DBAG (CC BY 4.0) · water/wegen/groen: PDOK BGT (CC0) · bomen: Bomen Zeeland</div>
+
+<div id="carga">
+  <div class="doos">
+    <h2>Middelburg wordt opgebouwd…</h2>
+    <div class="balk"><div id="loadBar"></div></div>
+    <div id="loadTxt">Laden…</div>
+  </div>
+</div>
+
+<script type="module" src="./iso.js"></script>
+</body>
+</html>

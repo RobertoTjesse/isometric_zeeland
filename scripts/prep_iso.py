@@ -96,7 +96,8 @@ class Prep:
         dst = os.path.join(TMP, f"{self.city}_{layer}.geojson")
         if os.path.exists(dst):
             os.remove(dst)  # anders faalt -overwrite op de GeoJSON-driver
-        cmd = ["ogr2ogr", "-f", "GeoJSON", "-overwrite", "-t_srs", "EPSG:4326",
+        cmd = ["ogr2ogr", "-f", "GeoJSON", "-overwrite",
+               "-s_srs", "EPSG:28992", "-t_srs", "EPSG:4326",
                "-simplify", str(tol),
                "-clipsrc", str(self.xmin), str(self.ymin), str(self.xmax), str(self.ymax),
                "-select", fields]
@@ -118,6 +119,8 @@ class Prep:
                 cnt[k] += 1
                 continue
             for rings in iter_polys(f.get("geometry")):
+                if not rings or not rings[0]:
+                    continue
                 if self.ring_area_m2(rings[0]) < min_area:
                     cnt["tiny"] += 1
                     continue
@@ -202,6 +205,8 @@ class Prep:
             z = p.get("relatieve_hoogteligging")
             z = int(z) if z is not None else 1
             for rings in iter_polys(f.get("geometry")):
+                if not rings or not rings[0]:
+                    continue
                 if self.ring_area_m2(rings[0]) < 6:
                     continue
                 out.append({"type": "Feature", "properties": {"k": "bridge", "z": z},
@@ -211,8 +216,11 @@ class Prep:
         write_fc(os.path.join(self.out_iso, "bridges.geojson"), out)
 
     def land(self):
-        r = [[self.lon0, self.lat0], [self.lon1, self.lat0], [self.lon1, self.lat1],
-             [self.lon0, self.lat1], [self.lon0, self.lat0]]
+        # grondplaat = het RD-clipvenster (iets gedraaid t.o.v. noord), in WGS84
+        r = [TR.transform(x, y) for x, y in ((self.xmin, self.ymin), (self.xmax, self.ymin),
+                                             (self.xmax, self.ymax), (self.xmin, self.ymax),
+                                             (self.xmin, self.ymin))]
+        r = [[round(lo, 5), round(la, 5)] for lo, la in r]
         write_fc(os.path.join(self.out_iso, "land.geojson"),
                  [{"type": "Feature", "properties": {"k": "land"},
                    "geometry": {"type": "Polygon", "coordinates": [r]}}])
