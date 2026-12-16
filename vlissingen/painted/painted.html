@@ -9,21 +9,25 @@
   :root { --ink:#3b2f25; --dim:#7a6a58; --paper:rgba(255,251,243,.92); --line:rgba(80,60,40,.18); --accent:#b45f3c; }
   html, body, #map { margin:0; width:100%; height:100%; background:#efe6d3; font:14px/1.4 ui-sans-serif,-apple-system,"Segoe UI",Inter,sans-serif; color:var(--ink); }
   .leaflet-container { background:#efe6d3; }
+  body.mood-golden #map .leaflet-tile-pane { filter: sepia(0.16) saturate(1.14) brightness(0.98) hue-rotate(-6deg); }
+  body.mood-night #map .leaflet-tile-pane { filter: brightness(0.46) contrast(1.14) saturate(0.88) hue-rotate(192deg); }
+  body.mood-night, body.mood-night .leaflet-container { background:#18202c; }
   .hud {
     position:fixed; top:12px; left:12px; z-index:1000;
     background:var(--paper); border:1px solid var(--line); border-radius:14px;
     padding:10px 14px; box-shadow:0 6px 24px rgba(70,45,20,.14);
-    backdrop-filter:blur(6px); max-width:min(360px, calc(100vw - 24px));
+    backdrop-filter:blur(6px); max-width:min(410px, calc(100vw - 24px));
   }
   .hud h1 { margin:0 0 4px; font-size:15.5px; font-weight:680; }
   .hud p { margin:0 0 8px; font-size:11.5px; color:var(--dim); }
-  .controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
-  .controls input[type=range] { accent-color:var(--accent); width:130px; }
+  .controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; }
+  .controls input[type=range] { accent-color:var(--accent); width:110px; }
   .controls button {
     font:inherit; font-size:12px; padding:4px 10px; border-radius:999px;
     border:1px solid var(--line); background:rgba(255,255,255,.75); color:var(--ink); cursor:pointer;
   }
   .controls button:hover { background:#fff; }
+  .controls button.on { background:rgba(180,95,60,.16); border-color:rgba(180,95,60,.45); color:#7c3a20; }
   .credits {
     position:fixed; right:10px; bottom:10px; z-index:1000;
     background:var(--paper); border:1px solid var(--line); border-radius:8px;
@@ -35,17 +39,19 @@
 <div id="map"></div>
 <div class="hud">
   <h1>Vlissingen · isometrische miniatuurkaart</h1>
-  <p>Sleep om te verkennen · scroll of knijp om in te zoomen</p>
+  <p>Sleep om te verkennen · scroll of knijp om in te zoomen · URL bewaart de uitsnede</p>
   <div class="controls">
-    <button id="btnFit">Reset view</button>
+    <button id="btnFit">Reset</button>
+    <button id="mDay" class="on">Day</button>
+    <button id="mGolden">Golden</button>
+    <button id="mNight">Night</button>
     <label style="display:flex;align-items:center;gap:5px;"><span>3D</span><input id="opacitySlider" type="range" min="0" max="1" step="0.02" value="1"><span>Painted</span></label>
   </div>
 </div>
-<div class="credits">Static WebP pyramid · AI-painted with Gemini Nano Banana 3 · Open geodata</div>
+<div class="credits">Static WebP pyramid · AI-painted · Open geodata</div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const META = {"width": 25344, "height": 14592, "tile_px": 512, "max_zoom": 6, "format": "webp", "total_tiles": 1968, "has_raw_pyramid": true};
-const scale = Math.pow(2, META.max_zoom);
+const META = {"width": 25344, "height": 14592, "tile_px": 512, "max_zoom": 6, "format": "webp", "total_tiles": 1968, "has_raw_pyramid": true, "has_depth_pyramid": false};
 const sw = L.CRS.Simple.pointToLatLng(L.point(0, META.height), META.max_zoom);
 const ne = L.CRS.Simple.pointToLatLng(L.point(META.width, 0), META.max_zoom);
 const bounds = L.latLngBounds(sw, ne);
@@ -61,35 +67,46 @@ const map = L.map("map", {
 });
 L.control.zoom({ position: "bottomleft" }).addTo(map);
 
-let rawLayer = null;
 if (META.has_raw_pyramid) {
-  rawLayer = L.tileLayer("tiles_raw/{z}/{x}/{y}.webp", {
-    tileSize: META.tile_px,
-    minZoom: 0,
-    maxNativeZoom: META.max_zoom,
-    maxZoom: META.max_zoom + 1,
-    bounds: bounds,
-    noWrap: true,
+  L.tileLayer("tiles_raw/{z}/{x}/{y}.webp", {
+    tileSize: META.tile_px, minZoom: 0, maxNativeZoom: META.max_zoom,
+    maxZoom: META.max_zoom + 1, bounds: bounds, noWrap: true,
   }).addTo(map);
 }
 
 const paintedLayer = L.tileLayer("tiles_painted/{z}/{x}/{y}.webp", {
-  tileSize: META.tile_px,
-  minZoom: 0,
-  maxNativeZoom: META.max_zoom,
-  maxZoom: META.max_zoom + 1,
-  bounds: bounds,
-  noWrap: true,
+  tileSize: META.tile_px, minZoom: 0, maxNativeZoom: META.max_zoom,
+  maxZoom: META.max_zoom + 1, bounds: bounds, noWrap: true,
 }).addTo(map);
 
-map.fitBounds(bounds);
+// Restore view from URL hash (#z/lat/lng) if present
+function restoreHash() {
+  const m = location.hash.match(/^#([0-9.]+)\/(-?[0-9.]+)\/(-?[0-9.]+)/);
+  if (m) { map.setView([parseFloat(m[2]), parseFloat(m[3])], parseFloat(m[1])); return true; }
+  return false;
+}
+if (!restoreHash()) map.fitBounds(bounds);
+
+map.on("moveend zoomend", () => {
+  const c = map.getCenter();
+  history.replaceState(null, "", `#${map.getZoom().toFixed(2)}/${c.lat.toFixed(2)}/${c.lng.toFixed(2)}`);
+});
+
 document.getElementById("btnFit").onclick = () => map.fitBounds(bounds);
+
+const moodBtns = { day: document.getElementById("mDay"), golden: document.getElementById("mGolden"), night: document.getElementById("mNight") };
+function setMood(mood) {
+  document.body.classList.remove("mood-golden", "mood-night");
+  if (mood !== "day") document.body.classList.add(`mood-${mood}`);
+  for (const [k, btn] of Object.entries(moodBtns)) btn.classList.toggle("on", k === mood);
+}
+moodBtns.day.onclick = () => setMood("day");
+moodBtns.golden.onclick = () => setMood("golden");
+moodBtns.night.onclick = () => setMood("night");
 
 const slider = document.getElementById("opacitySlider");
 if (slider) {
-  slider.addEventListener("input", () => {
-    paintedLayer.setOpacity(parseFloat(slider.value));
-  });
+  slider.addEventListener("input", () => paintedLayer.setOpacity(parseFloat(slider.value)));
 }
 </script>
 </body>

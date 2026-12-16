@@ -13,6 +13,12 @@ from PIL import Image, ImageFilter
 from .presets import CITY_PRESETS
 
 
+from .plate import apply_plate_alpha, plate_hull_pixels
+
+# Het gestikte canvas kan honderden megapixels groot zijn (370 MP voor Vlissingen).
+Image.MAX_IMAGE_PIXELS = None
+
+
 def _make_tile_weights(
     width: int,
     height: int,
@@ -200,7 +206,10 @@ def build_webp_pyramid(
                 x1, y1 = min(zw, x0 + tile_px), min(zh, y0 + tile_px)
                 crop = level_img.crop((x0, y0, x1, y1))
                 if crop.size != (tile_px, tile_px):
-                    padded = Image.new("RGB", (tile_px, tile_px), bg_rgb)
+                    if image.mode == "RGBA":
+                        padded = Image.new("RGBA", (tile_px, tile_px), (0, 0, 0, 0))
+                    else:
+                        padded = Image.new(image.mode, (tile_px, tile_px), bg_rgb)
                     padded.paste(crop, (0, 0))
                     crop = padded
                 crop.save(x_dir / f"{ty}.webp", format="WEBP", quality=quality, method=4)
@@ -427,8 +436,13 @@ def stitch_and_publish(
     include_raw_layer: bool = True,
     include_depth_layer: bool = True,
     pyramid_only: bool = False,
+    trim_to_plate: bool = True,
 ) -> dict[str, Any]:
-    """Stitch painted (+ raw + depth) tiles, build pyramids, and generate `painted.html`."""
+    """Stitch painted (+ raw + depth) tiles, build pyramids, and generate `painted.html`.
+
+    Met trim_to_plate=True wordt alles buiten het grondplaat-silhouet transparant gemaakt
+    (geen losse geschilderde tegelblokken of bleke rechthoeken buiten de kaart).
+    """
     work_dir = work_dir.resolve()
     manifest = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
     city = manifest.get("city", "middelburg")
@@ -440,10 +454,22 @@ def stitch_and_publish(
     stitched_raw_path = work_dir / "stitched_raw.png"
     stitched_depth_path = work_dir / "stitched_depth.png"
 
+    hull = None
+    if trim_to_plate:
+        try:
+            hull = plate_hull_pixels(manifest)
+            print(f"[trim] grondplaat-silhouet: {len(hull)} punten in canvas-pixels")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[trim] overgeslagen ({exc})")
+
     if pyramid_only and stitched_painted_path.exists():
-        painted_img = Image.open(stitched_painted_path).convert("RGB")
+        painted_img = Image.open(stitched_painted_path)
+        if painted_img.mode not in ("RGB", "RGBA"):
+            painted_img = painted_img.convert("RGB")
     else:
         painted_img = stitch_multiband(work_dir, manifest, use_painted=True)
+        if hull:
+            painted_img = apply_plate_alpha(painted_img, hull)
         painted_img.save(stitched_painted_path)
         print(f"[stitch] Saved master painted canvas: {stitched_painted_path}")
 
@@ -457,9 +483,13 @@ def stitch_and_publish(
     has_raw = False
     if include_raw_layer:
         if pyramid_only and stitched_raw_path.exists():
-            raw_img = Image.open(stitched_raw_path).convert("RGB")
+            raw_img = Image.open(stitched_raw_path)
+            if raw_img.mode not in ("RGB", "RGBA"):
+                raw_img = raw_img.convert("RGB")
         else:
             raw_img = stitch_multiband(work_dir, manifest, use_painted=False)
+            if hull:
+                raw_img = apply_plate_alpha(raw_img, hull)
             raw_img.save(stitched_raw_path)
         build_webp_pyramid(raw_img, out_site / "tiles_raw", tile_px=tile_px, quality=webp_quality)
         has_raw = True
