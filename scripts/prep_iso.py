@@ -31,10 +31,10 @@ TILES_SRC = os.path.join(ROOT, "data", "3dbag")
 TMP = os.path.expanduser("~/.hermes/cache/scratch/zee_prep")
 
 CITIES = {
-    "vlissingen": {"rd": (26800, 383200, 31300, 388200),
+    "vlissingen": {"rd": (26800, 383080, 31300, 388320),
                    "wgs84": (3.5439, 51.4233, 3.6068, 51.4693)},
-    "middelburg": {"rd": (29700, 389000, 34200, 394000),
-                   "wgs84": (3.5835, 51.4761, 3.6465, 51.522)},
+    "middelburg": {"rd": (29700, 388890, 34200, 394110),
+                   "wgs84": (3.5835, 51.4761, 3.6465, 51.5220)},
 }
 
 TR = Transformer.from_crs("EPSG:28992", "EPSG:4326", always_xy=True)
@@ -87,8 +87,9 @@ class Prep:
     def inside(self, lon, lat, m=0.0):
         return (self.lon0 - m <= lon <= self.lon1 + m) and (self.lat0 - m <= lat <= self.lat1 + m)
 
-    def ogr(self, layer, tol, fields):
-        """clip to the city bbox + simplify (m) + reproject raw BGT layer to a temp GeoJSON."""
+    def ogr(self, layer, tol, fields, where="eind_registratie IS NULL AND status = 'bestaand'"):
+        """clip to the city bbox + simplify (m) + reproject raw BGT layer to a temp GeoJSON.
+        PDOK BGT OGC API levert ook historische (beëindigde) objecten; die filteren we uit."""
         src = os.path.join(RAW, "bgt", layer + ".geojson")
         if not os.path.exists(src):
             print("  ! missing raw layer", layer); return []
@@ -98,7 +99,10 @@ class Prep:
         cmd = ["ogr2ogr", "-f", "GeoJSON", "-overwrite", "-t_srs", "EPSG:4326",
                "-simplify", str(tol),
                "-clipsrc", str(self.xmin), str(self.ymin), str(self.xmax), str(self.ymax),
-               "-select", fields, "-lco", "COORDINATE_PRECISION=5", dst, src]
+               "-select", fields]
+        if where:
+            cmd += ["-where", where]
+        cmd += ["-lco", "COORDINATE_PRECISION=5", dst, src]
         subprocess.run(cmd, check=True)
         return json.load(open(dst)).get("features", [])
 
@@ -181,6 +185,31 @@ class Prep:
         print("  landuse:", dict(cnt.most_common(14)), flush=True)
         write_fc(os.path.join(self.out_iso, "landuse.geojson"), out)
 
+    def bridges(self):
+        print("bridges...", flush=True)
+        out = []
+        def key(p):
+            if p.get("type_overbruggingsdeel") != "dek":
+                return f"skip:overbrugging:{p.get('type_overbruggingsdeel')}"
+            return "bridge"
+        feats = self.ogr("overbruggingsdeel", 0.8, "type_overbruggingsdeel,relatieve_hoogteligging")
+        cnt = Counter()
+        for f in feats:
+            p = f["properties"] or {}
+            k = key(p)
+            if k.startswith("skip"):
+                cnt[k] += 1; continue
+            z = p.get("relatieve_hoogteligging")
+            z = int(z) if z is not None else 1
+            for rings in iter_polys(f.get("geometry")):
+                if self.ring_area_m2(rings[0]) < 6:
+                    continue
+                out.append({"type": "Feature", "properties": {"k": "bridge", "z": z},
+                            "geometry": {"type": "Polygon", "coordinates": rnd(rings)}})
+                cnt["bridge"] += 1
+        print("  bridges:", dict(cnt.most_common(6)), flush=True)
+        write_fc(os.path.join(self.out_iso, "bridges.geojson"), out)
+
     def land(self):
         r = [[self.lon0, self.lat0], [self.lon1, self.lat0], [self.lon1, self.lat1],
              [self.lon0, self.lat1], [self.lon0, self.lat0]]
@@ -246,6 +275,7 @@ class Prep:
         print(f"=== {self.city} ===", flush=True)
         self.water()
         self.roads()
+        self.bridges()
         self.landuse()
         self.land()
         nt = self.trees()

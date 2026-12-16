@@ -9,7 +9,7 @@ Sources:
 Reproducible:  python3 scripts/fetch_data.py [--tiles-only|--bgt-only|--trees-only]
 All RD coordinates are EPSG:28992 (3DBAG glb are RD+NAP via the tile node matrix, ECEF).
 """
-import json, math, os, sys, time, urllib.request, urllib.parse, gzip
+import json, math, os, sys, time, urllib.request, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(ROOT, "data", "raw")
@@ -17,18 +17,17 @@ TILES = os.path.join(ROOT, "data", "3dbag")
 
 # page bbox in WGS84 (covers Vlissingen [3.545..3.605] and Middelburg [3.588..3.648] + margin)
 LON0, LAT0, LON1, LAT1 = 3.536, 51.418, 3.655, 51.523
-# acquisition bbox in RD New (slightly larger)
-XMIN, YMIN, XMAX, YMAX = 26400, 382200, 34600, 395000
+# acquisition bbox in RD New (slightly larger; covers the WGS84 corners of both city bboxes)
+XMIN, YMIN, XMAX, YMAX = 26000, 382200, 35000, 395000
 
 UA = {"User-Agent": "zeeland-isometric/1.0 (open data, research)"}
-CTX = None
 
 def get(url, timeout=120, retries=4):
     last = None
     for a in range(retries):
         try:
             req = urllib.request.Request(url, headers=UA)
-            return urllib.request.urlopen(req, timeout=timeout, context=CTX)
+            return urllib.request.urlopen(req, timeout=timeout)
         except Exception as e:  # noqa
             last = e
             time.sleep(2 * (a + 1))
@@ -51,6 +50,13 @@ def save(url, dst, timeout=180):
             f.write(b)
     os.replace(tmp, dst)
     return os.path.getsize(dst)
+
+def dump_atomic(obj, dst, **kw):
+    """schrijf via .part + os.replace zodat een afgebroken run geen half JSON achterlaat."""
+    tmp = dst + ".part"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, **kw)
+    os.replace(tmp, dst)
 
 # --------------------------------------------------------------------------- 3DBAG
 TILESET = "tileset.json"
@@ -97,11 +103,16 @@ def fetch_3dbag():
     ts = load_ts(TILESET)
     walk(ts["root"])
     os.makedirs(cache, exist_ok=True)
-    json.dump(ts, open(os.path.join(cache, "root.json"), "w"))
+    json.dump(ts, open(os.path.join(cache, "root.json"), "w"))  # cachebestand, geen run-output
 
     def inside(l):
-        m = 0.004
-        return LON0 - m <= l["lon"] <= LON1 + m and LAT0 - m <= l["lat"] <= LAT1 + m
+        # rechthoek-overlap van de tegel-box (w × h in m), niet alleen het middelpunt:
+        # tegels zijn 0.6–4.8 km, dus een randtegel met middelpunt buiten de bbox telt mee.
+        hw, hh = l["w"] / 2.0, l["h"] / 2.0
+        dlon = hw / (111320.0 * math.cos(math.radians(l["lat"])))
+        dlat = hh / 111320.0
+        return (l["lon"] + dlon >= LON0 and l["lon"] - dlon <= LON1
+                and l["lat"] + dlat >= LAT0 and l["lat"] - dlat <= LAT1)
 
     sel = [l for l in leaves if inside(l)]
     print(f"3dbag: {len(leaves)} leaf tiles in NL, {len(sel)} in bbox", flush=True)
@@ -115,7 +126,7 @@ def fetch_3dbag():
                              w=round(l["w"], 1), h=round(l["h"], 1)))
         if k % 10 == 0:
             print(f"  {k+1}/{len(sel)} {name} {sz//1024} KB", flush=True)
-    json.dump(manifest, open(os.path.join(TILES, "tiles.json"), "w"))
+    dump_atomic(manifest, os.path.join(TILES, "tiles.json"))
     print(f"3dbag: {len(manifest)} glb tiles, {total/1e6:.1f} MB", flush=True)
     return len(manifest)
 
@@ -148,7 +159,7 @@ def fetch_bgt():
                 print(f"  bgt {layer} page {page} total {len(feats)}", flush=True)
             if page > 2000:
                 print("  ! page cap", layer); break
-        json.dump({"type": "FeatureCollection", "features": feats}, open(dst, "w"))
+        dump_atomic({"type": "FeatureCollection", "features": feats}, dst)
         counts[layer] = len(feats)
         print(f"bgt {layer}: {len(feats)} features ({page} pages)", flush=True)
     return counts
@@ -161,11 +172,13 @@ def fetch_trees():
     dst = os.path.join(RAW, "bomen.geojson")
     if os.path.exists(dst) and os.path.getsize(dst) > 2000:
         print("bomen skip", flush=True); return len(json.load(open(dst))["features"])
+    # Let op: de Bomen_zeeland-laag (FeatureServer/61) heeft alleen de velden FID + gemeente —
+    # geen hoogte, kroon of soort. Hoogte in trees.json is daarom een deterministische schatting.
     feats, offset = [], 0
     while True:
         q = (f"?where=1%3D1&geometry={XMIN},{YMIN},{XMAX},{YMAX}"
              f"&geometryType=esriGeometryEnvelope&inSR=28992&spatialRel=esriSpatialRelIntersects"
-             f"&outFields=*&returnGeometry=true&outSR=28992&f=json"
+             f"&outFields=gemeente&returnGeometry=true&outSR=28992&f=json"
              f"&resultRecordCount=2000&resultOffset={offset}")
         d = get_json(BOMEN + q)
         if "error" in d:
@@ -183,7 +196,7 @@ def fetch_trees():
         offset += len(fs)
         if offset > 200000:
             break
-    json.dump({"type": "FeatureCollection", "features": feats}, open(dst, "w"))
+    dump_atomic({"type": "FeatureCollection", "features": feats}, dst)
     print("bomen saved", len(feats), flush=True)
     return len(feats)
 
