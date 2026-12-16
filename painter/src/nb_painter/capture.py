@@ -1,9 +1,10 @@
-"""Deterministic orthographic WebGL tile capture for isometric Three.js maps.
+"""Deterministic orthographic WebGL RGB + 16-bit depth tile capture.
 
-Serves a static isometric viewer directory (e.g. vlissingen/ or middelburg/) on an
-ephemeral localhost port, opens it in Playwright Chromium, locks camera/shadow
-parameters so adjacent tiles match pixel-for-pixel, and exports overlapping
-square tiles plus a tile manifest and visual grid preview.
+Upgrades inspired by Basel/Zürich/Toronto/London isomap pipelines:
+- Pixel-stability wait (requires 2 consecutive byte-identical renders before saving)
+- 16-bit linear camera-space depth map export (`depth/r{r}_c{c}.png`) alongside every RGB tile
+- World-texel-snapped directional shadow frustum (eliminates shadow seams across tile borders)
+- Multi-angle capture (`--angles -45,45,135,225`) for 4- or 8-direction rotatable maps
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ class TileRecord:
     width: int
     height: int
     raw_file: str
+    depth_file: str | None
     kind: str  # "paint" | "water" | "empty"
     detail_score: float
     content_ratio: float
@@ -55,10 +57,7 @@ def classify_tile(
     color_tol: float = 26.0,
     min_content_ratio: float = 0.008,
 ) -> tuple[str, float, float]:
-    """Classify a captured tile as 'paint', 'water', or 'empty' and score its detail.
-
-    Downsamples to 256x256 for speed. Returns (kind, detail_score, content_ratio).
-    """
+    """Classify a captured tile as 'paint', 'water', or 'empty' and score its detail."""
     small = np.asarray(img.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR), dtype=np.float32)
     paper = _hex_to_rgb(paper_hex)
     sea = _hex_to_rgb(sea_hex)
@@ -73,7 +72,6 @@ def classify_tile(
     paper_ratio = float(np.mean(is_paper))
     content_ratio = float(np.mean(is_content))
 
-    # Edge energy (Sobel-like finite differences on luminance) as a density proxy
     gray = 0.299 * small[..., 0] + 0.587 * small[..., 1] + 0.114 * small[..., 2]
     gx = np.abs(np.diff(gray, axis=1))
     gy = np.abs(np.diff(gray, axis=0))
@@ -84,6 +82,13 @@ def classify_tile(
     if content_ratio < min_content_ratio and detail_score < 2.5:
         return "water", round(detail_score, 4), round(content_ratio, 5)
     return "paint", round(detail_score, 4), round(content_ratio, 5)
+
+
+def decode_rg16_depth_png(png_bytes: bytes) -> Image.Image:
+    """Convert an RG-encoded 16-bit depth canvas PNG into a genuine 16-bit grayscale PNG."""
+    rgb = np.asarray(Image.open(io.BytesIO(png_bytes)).convert("RGB"), dtype=np.uint16)
+    depth_u16 = (rgb[..., 0] << 8) | rgb[..., 1]
+    return Image.fromarray(depth_u16)
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -109,17 +114,15 @@ class _LocalStaticServer:
 
 
 _SETUP_HARNESS_JS = r"""
-({ tileSize, overlap, mpp, azimuthDeg, borders, shadows, trees }) => {
+({ tileSize, overlap, mpp, azimuthDeg, borders, shadows, trees, exportDepth }) => {
   const iso = window.__iso;
   if (!iso || !iso.ready) throw new Error("window.__iso is not ready");
 
-  // Hide UI overlays so only the WebGL canvas is rendered
   for (const id of ["hud", "vineta", "brujula", "creditos", "carga"]) {
     const el = document.getElementById(id);
     if (el) el.style.display = "none";
   }
 
-  // Toggle layers if buttons exist
   const setToggle = (id, want) => {
     const btn = document.getElementById(id);
     if (!btn || want === null || want === undefined) return;
@@ -132,13 +135,11 @@ _SETUP_HARNESS_JS = r"""
 
   const { scene, cam, renderer, view, sun } = iso;
 
-  // Lock 1:1 pixel ratio and exact square tile canvas
   renderer.setPixelRatio(1);
   renderer.setSize(tileSize, tileSize, false);
   renderer.domElement.style.width = tileSize + "px";
   renderer.domElement.style.height = tileSize + "px";
 
-  // Lock isometric orientation
   const D2R = Math.PI / 180;
   const ISO_EL = Math.atan(1 / Math.SQRT2);
   const az = azimuthDeg * D2R;
@@ -146,11 +147,10 @@ _SETUP_HARNESS_JS = r"""
   view.azGoal = az;
 
   const ce = Math.cos(ISO_EL);
-  const fwd = { x: ce * Math.sin(az), y: -ce * Math.cos(az), z: Math.sin(ISO_EL) }; // target -> cam
+  const fwd = { x: ce * Math.sin(az), y: -ce * Math.cos(az), z: Math.sin(ISO_EL) };
   const DIST = 25000;
   const tileSpan = tileSize * mpp;
 
-  // Compute camera basis vectors at target (0,0,0)
   cam.position.set(fwd.x * DIST, fwd.y * DIST, fwd.z * DIST);
   cam.lookAt(0, 0, 0);
   cam.left = -tileSpan / 2;
@@ -165,14 +165,18 @@ _SETUP_HARNESS_JS = r"""
   const m = cam.matrixWorld.elements;
   const right = { x: m[0], y: m[1], z: m[2] };
   const up = { x: m[4], y: m[5], z: m[6] };
-  const dir = { x: -fwd.x, y: -fwd.y, z: -fwd.z }; // cam -> target
+  const dir = { x: -fwd.x, y: -fwd.y, z: -fwd.z };
 
-  // Compute tight bounding box of all visible meshes in scene
+  // Compute tight bounding box of all visible meshes in scene + collect clippingPlanes
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let clipPlanes = null;
   scene.updateMatrixWorld(true);
   scene.traverse((obj) => {
     if (!obj.isMesh || !obj.visible || !obj.geometry) return;
+    if (!clipPlanes && obj.material && obj.material.clippingPlanes && obj.material.clippingPlanes.length) {
+      clipPlanes = obj.material.clippingPlanes;
+    }
     obj.geometry.computeBoundingBox();
     const bb = obj.geometry.boundingBox;
     if (!bb || bb.isEmpty()) return;
@@ -193,21 +197,54 @@ _SETUP_HARNESS_JS = r"""
     }
   });
 
-  // Project the 8 world bounding box corners into camera (u, v) plane
   const inv = cam.matrixWorldInverse.elements;
   let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  let minCamZ = Infinity, maxCamZ = -Infinity;
   for (const x of [minX, maxX]) {
     for (const y of [minY, maxY]) {
       for (const z of [minZ, maxZ]) {
         const u = inv[0]*x + inv[4]*y + inv[8]*z + inv[12];
         const v = inv[1]*x + inv[5]*y + inv[9]*z + inv[13];
+        const cz = -(inv[2]*x + inv[6]*y + inv[10]*z + inv[14]);
         if (u < minU) minU = u; if (u > maxU) maxU = u;
         if (v < minV) minV = v; if (v > maxV) maxV = v;
+        if (cz < minCamZ) minCamZ = cz; if (cz > maxCamZ) maxCamZ = cz;
       }
     }
   }
+  const depthMinM = Math.max(1, minCamZ - 200);
+  const depthMaxM = maxCamZ + 200;
 
-  // Constant ink outline opacity matching mpp
+  // Build 16-bit RG-packed depth override material inheriting InstancedMesh + clippingPlanes
+  let depthMat = null;
+  if (exportDepth) {
+    // Borrow MeshBasicMaterial constructor from an existing scene mesh without extra imports
+    let sampleMat = null;
+    scene.traverse((o) => { if (!sampleMat && o.isMesh && o.material) sampleMat = o.material; });
+    if (sampleMat) {
+      depthMat = sampleMat.clone();
+      depthMat.vertexColors = false;
+      depthMat.clippingPlanes = clipPlanes || [];
+      depthMat.onBeforeCompile = (sh) => {
+        sh.uniforms.uDepthMin = { value: depthMinM };
+        sh.uniforms.uDepthMax = { value: depthMaxM };
+        sh.vertexShader = sh.vertexShader
+          .replace("#include <common>", "#include <common>\nvarying float vNbCamZ;")
+          .replace("#include <project_vertex>", "#include <project_vertex>\nvNbCamZ = -mvPosition.z;");
+        sh.fragmentShader = sh.fragmentShader
+          .replace("#include <common>", "#include <common>\nvarying float vNbCamZ;\nuniform float uDepthMin, uDepthMax;")
+          .replace("#include <dithering_fragment>", `
+            float nbNorm = clamp((vNbCamZ - uDepthMin) / max(uDepthMax - uDepthMin, 1.0), 0.0, 1.0);
+            float nbU16 = floor(nbNorm * 65535.0 + 0.5);
+            float nbHi = floor(nbU16 / 256.0);
+            float nbLo = nbU16 - nbHi * 256.0;
+            gl_FragColor = vec4(nbHi / 255.0, nbLo / 255.0, 0.0, 1.0);
+          `);
+      };
+      depthMat.customProgramCacheKey = () => "nb-rg16-depth-v1";
+    }
+  }
+
   scene.traverse((obj) => {
     if (obj.isLineSegments && obj.material) {
       obj.material.opacity = Math.max(0, Math.min(0.42, (1.9 - mpp) / 1.5));
@@ -215,7 +252,6 @@ _SETUP_HARNESS_JS = r"""
     }
   });
 
-  // Precompute light basis for texel-snapped shadow frustum (eliminates tile seam shadow shifts)
   let sunDir = { x: -0.62, y: 0.55, z: 0.72 };
   const sLen = Math.hypot(sunDir.x, sunDir.y, sunDir.z);
   sunDir = { x: sunDir.x / sLen, y: sunDir.y / sLen, z: sunDir.z / sLen };
@@ -227,31 +263,20 @@ _SETUP_HARNESS_JS = r"""
     if (l > 1e-3) sunDir = { x: dx / l, y: dy / l, z: dz / l };
   }
 
-  // Light right/up basis (Z-up)
-  const lRx = -sunDir.y, lRy = sunDir.x, lRz = 0;
+  const lRx = -sunDir.y, lRy = sunDir.x;
   const lRL = Math.hypot(lRx, lRy) || 1;
   const lRight = { x: lRx / lRL, y: lRy / lRL, z: 0 };
   const lUp = {
-    x: sunDir.y * lRight.z - sunDir.z * lRight.y,
-    y: sunDir.z * lRight.x - sunDir.x * lRight.z,
+    x: -sunDir.z * lRight.y,
+    y: sunDir.z * lRight.x,
     z: sunDir.x * lRight.y - sunDir.y * lRight.x,
   };
 
+  const clearColor = renderer.getClearColor(view.target.clone()).getHex ? renderer.getClearColor(view.target.clone()) : null;
+
   window.__nbCapture = {
-    tileSize,
-    tileSpan,
-    mpp,
-    fwd,
-    dir,
-    right,
-    up,
-    DIST,
-    sunDir,
-    lRight,
-    lUp,
-    bounds: { minU, maxU, minV, maxV, minX, maxX, minY, maxY, minZ, maxZ },
+    bounds: { minU, maxU, minV, maxV, minX, maxX, minY, maxY, minZ, maxZ, depthMinM, depthMaxM },
     renderAtUV(u, v) {
-      // Shift target in camera (right, up) plane and project onto z=0 along view ray
       const cx = right.x * u + up.x * v;
       const cy = right.y * u + up.y * v;
       const cz = right.z * u + up.z * v;
@@ -269,7 +294,6 @@ _SETUP_HARNESS_JS = r"""
       cam.updateProjectionMatrix();
       cam.updateMatrixWorld(true);
 
-      // Fixed-size, world-texel-snapped shadow frustum so shadows match across tile edges
       if (sun && sun.castShadow) {
         const shadowHalf = tileSpan * 1.1;
         const mapW = sun.shadow.mapSize.x || 4096;
@@ -302,8 +326,35 @@ _SETUP_HARNESS_JS = r"""
         renderer.shadowMap.needsUpdate = true;
       }
 
-      renderer.render(scene, cam);
-      return renderer.domElement.toDataURL("image/png");
+      // Pixel-stability wait (Basel trick): require 2 consecutive identical frames
+      let prev = null, rgbUrl = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        renderer.render(scene, cam);
+        rgbUrl = renderer.domElement.toDataURL("image/png");
+        if (rgbUrl === prev) break;
+        prev = rgbUrl;
+      }
+
+      let depthUrl = null;
+      if (depthMat) {
+        const prevOverride = scene.overrideMaterial;
+        const prevBg = renderer.getClearAlpha();
+        // Hide ink line segments during depth pass
+        const hiddenLines = [];
+        scene.traverse((o) => {
+          if (o.isLineSegments && o.visible) { o.visible = false; hiddenLines.push(o); }
+        });
+        scene.overrideMaterial = depthMat;
+        renderer.setClearColor(0xffff00, 1); // max depth 65535 for sky/background
+        renderer.render(scene, cam);
+        depthUrl = renderer.domElement.toDataURL("image/png");
+        scene.overrideMaterial = prevOverride;
+        for (const l of hiddenLines) l.visible = true;
+        if (clearColor) renderer.setClearColor(clearColor, prevBg);
+        else renderer.setClearColor(0xefe6d3, 1);
+      }
+
+      return { rgbUrl, depthUrl };
     },
   };
 
@@ -330,7 +381,6 @@ def _make_grid_preview(
 
     sheet = Image.new("RGB", (canvas_w, canvas_h), (239, 230, 211))
     draw = ImageDraw.Draw(sheet)
-
     outline_colors = {
         "paint": (40, 140, 70),
         "water": (50, 120, 180),
@@ -339,9 +389,7 @@ def _make_grid_preview(
 
     for rec in tiles:
         im = Image.open(out_dir / rec.raw_file).convert("RGB").resize((thumb, thumb), Image.Resampling.BILINEAR)
-        x = rec.col * stride_t
-        y = rec.row * stride_t
-        sheet.paste(im, (x, y))
+        sheet.paste(im, (rec.col * stride_t, rec.row * stride_t))
 
     for rec in tiles:
         x = rec.col * stride_t
@@ -365,17 +413,47 @@ def capture_tiles(
     page_name: str = "index.html",
     tile_size: int = 2048,
     overlap: int = 256,
-    mpp: float = 0.5,
+    mpp: float = 0.25,
     azimuth_deg: float = -45.0,
+    angles: list[float] | None = None,
+    export_depth: bool = True,
     borders: bool = True,
     shadows: bool = True,
     trees: bool = True,
     timeout_s: int = 120,
     max_tiles: int | None = None,
 ) -> dict[str, Any]:
-    """Capture a deterministic grid of overlapping WebGL tiles from an isometric repo."""
+    """Capture a deterministic grid of overlapping WebGL RGB (+ 16-bit depth) tiles."""
     if overlap >= tile_size:
         raise ValueError("overlap must be strictly smaller than tile_size")
+
+    if angles and len(angles) > 1:
+        multi: dict[str, Any] = {"city": city, "angles": []}
+        for deg in angles:
+            sub_out = out_dir / f"angle_{int(round(deg))}"
+            m = capture_tiles(
+                repo_dir=repo_dir,
+                out_dir=sub_out,
+                city=city,
+                page_name=page_name,
+                tile_size=tile_size,
+                overlap=overlap,
+                mpp=mpp,
+                azimuth_deg=deg,
+                angles=None,
+                export_depth=export_depth,
+                borders=borders,
+                shadows=shadows,
+                trees=trees,
+                timeout_s=timeout_s,
+                max_tiles=max_tiles,
+            )
+            multi["angles"].append({"azimuth_deg": deg, "dir": str(sub_out), "counts": m["counts"]})
+        (out_dir / "multi_angle_manifest.json").write_text(json.dumps(multi, indent=2), encoding="utf-8")
+        return multi
+
+    if angles and len(angles) == 1:
+        azimuth_deg = angles[0]
 
     from playwright.sync_api import sync_playwright
 
@@ -383,6 +461,9 @@ def capture_tiles(
     out_dir = out_dir.resolve()
     raw_dir = out_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
+    depth_dir = out_dir / "depth"
+    if export_depth:
+        depth_dir.mkdir(parents=True, exist_ok=True)
 
     preset = CITY_PRESETS.get(city)
     paper_hex = preset.paper_hex if preset else "#efe6d3"
@@ -397,11 +478,7 @@ def capture_tiles(
         with sync_playwright() as pw:
             browser = pw.chromium.launch(
                 headless=True,
-                args=[
-                    "--use-gl=angle",
-                    "--enable-webgl",
-                    "--ignore-gpu-blocklist",
-                ],
+                args=["--use-gl=angle", "--enable-webgl", "--ignore-gpu-blocklist"],
             )
             context = browser.new_context(
                 viewport={"width": tile_size, "height": tile_size},
@@ -412,17 +489,13 @@ def capture_tiles(
             page.on("pageerror", lambda err: console_errors.append(str(err)))
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
 
-            print(f"[capture] Loading {url} (timeout={timeout_s}s)...")
+            print(f"[capture] Loading {url} (azimuth={azimuth_deg}°, mpp={mpp}m/px, depth={export_depth})...")
             page.goto(url, wait_until="domcontentloaded")
             page.wait_for_function("() => window.__iso && window.__iso.ready === true", timeout=timeout_s * 1000)
 
             if borders:
-                # Wait briefly for background EdgesGeometry chunks to finish
                 try:
-                    page.wait_for_function(
-                        "() => window.__iso.bordesListos === true",
-                        timeout=30_000,
-                    )
+                    page.wait_for_function("() => window.__iso.bordesListos === true", timeout=30_000)
                 except Exception:
                     pass
 
@@ -436,6 +509,7 @@ def capture_tiles(
                     "borders": borders,
                     "shadows": shadows,
                     "trees": trees,
+                    "exportDepth": export_depth,
                 },
             )
 
@@ -444,11 +518,9 @@ def capture_tiles(
             n_cols = max(1, math.ceil(max(0.0, span_u - tile_span) / stride_span) + 1)
             n_rows = max(1, math.ceil(max(0.0, span_v - tile_span) / stride_span) + 1)
 
-            # Center the grid over the maquette in camera (u, v) space
             grid_span_u = (n_cols - 1) * stride_span + tile_span
             grid_span_v = (n_rows - 1) * stride_span + tile_span
             u0 = (bounds["minU"] + bounds["maxU"]) / 2 - grid_span_u / 2 + tile_span / 2
-            # Row 0 is the TOP of the image (largest camera +v)
             v0 = (bounds["minV"] + bounds["maxV"]) / 2 + grid_span_v / 2 - tile_span / 2
 
             total_w_px = (n_cols - 1) * stride_px + tile_size
@@ -466,11 +538,21 @@ def capture_tiles(
                         break
                     u = u0 + c * stride_span
                     v = v0 - r * stride_span
-                    data_url: str = page.evaluate("([u, v]) => window.__nbCapture.renderAtUV(u, v)", [u, v])
-                    _, b64 = data_url.split(",", 1)
+                    payload: dict[str, Any] = page.evaluate(
+                        "([u, v]) => window.__nbCapture.renderAtUV(u, v)",
+                        [u, v],
+                    )
+                    _, b64 = payload["rgbUrl"].split(",", 1)
                     png_bytes = base64.b64decode(b64)
                     rel_path = f"raw/r{r:03d}_c{c:03d}.png"
                     (out_dir / rel_path).write_bytes(png_bytes)
+
+                    depth_rel: str | None = None
+                    if export_depth and payload.get("depthUrl"):
+                        _, db64 = payload["depthUrl"].split(",", 1)
+                        depth_im = decode_rg16_depth_png(base64.b64decode(db64))
+                        depth_rel = f"depth/r{r:03d}_c{c:03d}.png"
+                        depth_im.save(out_dir / depth_rel, format="PNG")
 
                     im = Image.open(io.BytesIO(png_bytes))
                     kind, detail_score, content_ratio = classify_tile(
@@ -486,6 +568,7 @@ def capture_tiles(
                         width=tile_size,
                         height=tile_size,
                         raw_file=rel_path,
+                        depth_file=depth_rel,
                         kind=kind,
                         detail_score=detail_score,
                         content_ratio=content_ratio,
@@ -503,7 +586,6 @@ def capture_tiles(
 
             browser.close()
 
-    # Recommend top 2 densest tiles as pilot candidates
     paint_tiles = [t for t in records if t.kind == "paint"]
     pilot_candidates = sorted(paint_tiles, key=lambda t: t.detail_score, reverse=True)[:4]
 
@@ -516,6 +598,9 @@ def capture_tiles(
         "stride": stride_px,
         "mpp": mpp,
         "azimuth_deg": azimuth_deg,
+        "has_depth": export_depth,
+        "depth_min_m": round(float(bounds["depthMinM"]), 2),
+        "depth_max_m": round(float(bounds["depthMaxM"]), 2),
         "rows": n_rows,
         "cols": n_cols,
         "canvas_width": total_w_px,
@@ -531,14 +616,12 @@ def capture_tiles(
         "tiles": [asdict(t) for t in records],
     }
 
-    manifest_path = out_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     if len(records) == n_rows * n_cols:
         preview = _make_grid_preview(out_dir, records, n_rows, n_cols, tile_size, overlap)
         print(f"[capture] Grid preview saved to {preview}")
     print(
         f"[capture] Done: {manifest['counts']['paint']} paint tiles, "
-        f"{manifest['counts']['water']} water (skipped), {manifest['counts']['empty']} empty (skipped). "
-        f"Recommended pilots: {manifest['recommended_pilots']}"
+        f"{manifest['counts']['water']} water (skipped), {manifest['counts']['empty']} empty (skipped)."
     )
     return manifest

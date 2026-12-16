@@ -1,4 +1,4 @@
-"""Stijlprompts en monument-presets voor Vlissingen en Middelburg (Gemini Nano Banana 3)."""
+"""Techniek-gerichte stijlprompts en monument-presets voor Vlissingen & Middelburg (Tiny London / Toronto stijl)."""
 
 from __future__ import annotations
 
@@ -26,13 +26,11 @@ class LandmarkPreset:
 
 
 GEOMETRY_LOCK_RULES = (
-    "STRICT GEOMETRY RULES: Treat the input 3D render as an exact architectural blueprint. "
-    "Do NOT move, add, remove, resize, rotate, or re-project any building, roof ridge, street, "
-    "courtyard, tree, coastline, or cast shadow. Keep the exact orthographic isometric camera "
-    "angle (35.264° elevation) and sun direction from the upper-left. "
-    "Only enrich surfaces, materials, architectural facade details, windows, roof textures, "
-    "foliage texture, street textures, and gentle hand-painted ink-and-watercolor illustration "
-    "shading directly on top of the existing geometry."
+    "STRICT FIDELITY RULES: Redraw EXACTLY what the input 3D render shows, pixel for pixel. "
+    "Do NOT shift, zoom, rotate, add, remove, or invent any object, building, roofline, path, "
+    "tree, shoreline, text label, or vehicle. Leave all streets and plazas completely free of "
+    "cars, buses, or people (animated traffic is layered separately). Keep the exact orthographic "
+    "isometric projection and upper-left sunlight direction."
 )
 
 CONTINUATION_RULES = (
@@ -40,14 +38,14 @@ CONTINUATION_RULES = (
     "border strip along one or more edges (copied from adjacent finished tiles) and a raw "
     "flat-shaded 3D render in the remaining area. "
     "Preserve the already-illustrated border strip PIXEL-FOR-PIXEL without shifting its colors, "
-    "lighting, or line weight, and seamlessly repaint the raw 3D area so it continues the exact "
-    "same palette, brush/ink texture, window density, and warmth with zero visible seam."
+    "lighting, or line weight, and seamlessly repaint the raw 3D area using the exact same "
+    "drawing technique and warmth with zero visible seam."
 )
 
 STYLE_REF_RULES = (
-    "STYLE CONSISTENCY: Match the exact color temperature, ink line weight, watercolor/gouache "
-    "paper grain, roof saturation, foliage style, and shadow warmth of the provided STYLE "
-    "REFERENCE tile so all tiles stitch into one unified illustrated map."
+    "STYLE CONSISTENCY: Match the exact color temperature, sepia ink line weight, gouache "
+    "brush texture, roof saturation, shadow warmth, and paper grain of the provided STYLE "
+    "REFERENCE tile so all tiles read as one unified hand-drawn map."
 )
 
 
@@ -59,14 +57,15 @@ CITY_PRESETS: dict[str, CityPreset] = {
         sea_hex="#6f9fb0",
         paper_hex="#efe6d3",
         style_prompt=(
-            "Repaint this orthographic 3D isometric city tile of Vlissingen (Zeeland, the Netherlands) "
-            "into a crisp, hand-crafted Dutch coastal architectural miniature illustration (Utrecht "
-            "isometric panorama style, warm sepia ink linework and soft gouache/watercolor wash). "
-            "Render authentic Dutch red, russet, and warm brown brick facades, coastal townhouses "
-            "along the Boulevard, white wooden window frames, orange-red clay pantile roofs, harbor "
-            "warehouses, stone sea-dike embankments, brick klinker streets, lush coastal trees with "
-            "soft painterly foliage, marina piers, and calm slate-blue Westerschelde water with "
-            "delicate shoreline ripples. Keep warm sepia ink outlines and consistent coastal sunlight."
+            "Translate this orthographic 3D city render into a crisp, hand-drawn coastal Dutch "
+            "architectural miniature illustration using fine warm sepia ink outlines and flat "
+            "gouache-and-watercolor washes on subtle cream paper. "
+            "Use a cohesive coastal Dutch palette: warm red-brown brick tones, pale trim accents, "
+            "crisp light window rhythm, muted orange-red clay and dark slate roof shading, soft "
+            "verdant foliage brushwork, muted warm paving tones, and calm slate-blue water with "
+            "gentle flat tonal variation. Keep linework clean and uniform; render soft coastal "
+            "sunlight from the upper-left. Focus purely on surface texture and drawing technique "
+            "without inventing extra objects, vehicles, or text."
         ),
     ),
     "middelburg": CityPreset(
@@ -76,15 +75,15 @@ CITY_PRESETS: dict[str, CityPreset] = {
         sea_hex="#6f9fb0",
         paper_hex="#efe6d3",
         style_prompt=(
-            "Repaint this orthographic 3D isometric city tile of Middelburg (Zeeland, the Netherlands) "
-            "into a crisp, hand-crafted Dutch architectural miniature illustration (Utrecht isometric "
-            "panorama style, warm sepia ink linework and soft gouache/watercolor wash). "
-            "Render historic red and warm brown brick canal houses with stepped and bell gables "
-            "(trapgevels/klokgevels), pale sandstone trim, crisp white divided-light window frames, "
-            "orange-red clay pantile roofs, dark slate roofs on civic monuments, brick klinker "
-            "streets, star-fortress moat embankments (vestinggrachten), stone bridges, lush elms "
-            "and linden trees along the quays, and calm green-blue canal water with soft reflections. "
-            "Keep warm sepia ink outlines and consistent soft Dutch sunlight."
+            "Translate this orthographic 3D city render into a crisp, hand-drawn historic Dutch "
+            "architectural miniature illustration using fine warm sepia ink outlines and flat "
+            "gouache-and-watercolor washes on subtle cream paper. "
+            "Use a cohesive historic Zeeland palette: warm red and russet brick tones, soft pale "
+            "stone accents, crisp light window rhythm, muted terracotta-orange and dark slate roof "
+            "textures, lush soft green foliage brushwork, warm muted paving tones, and calm "
+            "green-blue canal water with subtle flat shading. Keep linework clean and uniform; "
+            "render soft sunlight from the upper-left. Focus purely on surface rendering and "
+            "drawing technique without inventing extra objects, vehicles, or text."
         ),
     ),
 }
@@ -127,8 +126,7 @@ LANDMARK_PRESETS: dict[str, LandmarkPreset] = {
         prompt=(
             "Focus on the Grote of Sint-Jacobskerk in historic Vlissingen. Keeping the exact "
             "isometric projection and footprint, faithfully illustrate the warm Dutch brick "
-            "Gothic hall church, steep dark slate roofs, slender copper-patina spire, and "
-            "surrounding historic Vlissingen gables."
+            "Gothic hall church, steep dark slate roofs, and slender copper-patina spire."
         ),
     ),
     "arsenaal_vlissingen": LandmarkPreset(
@@ -140,8 +138,7 @@ LANDMARK_PRESETS: dict[str, LandmarkPreset] = {
         prompt=(
             "Focus on the historic Arsenaal and Keizersbolwerk harbor area in Vlissingen. "
             "Keeping the exact isometric projection and footprint, faithfully illustrate the "
-            "historic maritime brick arsenal buildings, the distinctive lookout tower, the "
-            "harbor basin, and the sea-dike promenade."
+            "historic maritime brick arsenal buildings and lookout tower."
         ),
     ),
 }
@@ -154,8 +151,8 @@ def build_tile_prompt(
     has_neighbor_strip: bool = False,
     extra_instructions: str | None = None,
 ) -> str:
-    """Compose the final painting prompt for a map tile."""
-    parts = [city_prompt.strip(), "", GEOMETRY_LOCK_RULES]
+    """Compose the final painting prompt for a map tile (fidelity first, technique second)."""
+    parts = [GEOMETRY_LOCK_RULES, "", city_prompt.strip()]
     if has_style_ref:
         parts.extend(["", STYLE_REF_RULES])
     if has_neighbor_strip:

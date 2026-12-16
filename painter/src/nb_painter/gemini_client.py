@@ -1,14 +1,15 @@
-"""Gemini Nano Banana 3 image-repainting client with retries and offline mock mode."""
+"""Gemini Nano Banana 3 image-repainting client with Batch JSONL helpers and mock mode."""
 
 from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import random
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
@@ -49,21 +50,78 @@ def _size_bucket(px: int) -> str:
     return "4K"
 
 
+def build_batch_request_entry(
+    *,
+    key: str,
+    input_image: Image.Image,
+    prompt: str,
+    reference_images: list[tuple[str, Image.Image]] | None = None,
+    target_size: tuple[int, int] | None = None,
+    aspect_ratio: str = "1:1",
+) -> dict[str, Any]:
+    """Build one JSONL line for the Gemini Batch API (50% cost for teacher tile generation)."""
+    w, h = target_size or input_image.size
+    parts: list[dict[str, Any]] = [{"text": prompt}]
+    for label, ref_img in reference_images or []:
+        parts.append({"text": label})
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": base64.b64encode(_image_to_png_bytes(ref_img)).decode("ascii"),
+                }
+            }
+        )
+    parts.append({"text": "INPUT TILE TO REPAINT:"})
+    parts.append(
+        {
+            "inlineData": {
+                "mimeType": "image/png",
+                "data": base64.b64encode(_image_to_png_bytes(input_image)).decode("ascii"),
+            }
+        }
+    )
+
+    return {
+        "key": key,
+        "request": {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": {
+                    "aspectRatio": aspect_ratio,
+                    "imageSize": _size_bucket(max(w, h)),
+                },
+            },
+        },
+    }
+
+
+def extract_image_from_batch_response(entry: dict[str, Any]) -> Image.Image | None:
+    """Extract the returned PNG/JPEG image from a single Gemini Batch JSONL response entry."""
+    resp = entry.get("response") or {}
+    for cand in resp.get("candidates") or []:
+        parts = (cand.get("content") or {}).get("parts") or []
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                raw = base64.b64decode(inline["data"])
+                return Image.open(io.BytesIO(raw)).convert("RGB")
+    return None
+
+
 def _mock_paint(base_image: Image.Image) -> Image.Image:
     """Fast deterministic painterly filter for zero-cost end-to-end pipeline testing."""
     rgb = base_image.convert("RGB")
-    # Soft watercolor smoothing + warm sepia ink edges + gentle saturation boost
     smooth = rgb.filter(ImageFilter.MedianFilter(size=3))
     smooth = ImageEnhance.Color(smooth).enhance(1.18)
     smooth = ImageEnhance.Contrast(smooth).enhance(1.06)
 
     arr = np.asarray(smooth, dtype=np.float32)
-    # Subtle warm paper tint
     arr[..., 0] = np.clip(arr[..., 0] * 1.03 + 2.0, 0, 255)
     arr[..., 1] = np.clip(arr[..., 1] * 1.01, 0, 255)
     arr[..., 2] = np.clip(arr[..., 2] * 0.96, 0, 255)
 
-    # Ink linework from Sobel magnitude
     gray = 0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]
     gx = np.abs(np.pad(np.diff(gray, axis=1), ((0, 0), (0, 1))))
     gy = np.abs(np.pad(np.diff(gray, axis=0), ((0, 1), (0, 0))))
@@ -121,33 +179,21 @@ class NanoBananaClient:
         image_size = _size_bucket(max(w, h))
         refs = reference_images or []
 
-        # De interacties-API accepteert in v1 geen image/png in response_format; generate_content werkt
-        # wel met hetzelfde model en levert PNG. Daarom alleen nog 'interactions' als expliciet gevraagd.
+        # Default to generate_content in 'auto' mode (Interactions API v1 rejects image/png response_format);
+        # use 'interactions' only when explicitly requested.
         use_interactions = self.api_mode == "interactions"
 
         last_err: Exception | None = None
         for attempt in range(self.max_retries):
             try:
                 if use_interactions:
-                    try:
-                        img = self._call_interactions(
-                            input_image=input_image,
-                            prompt=prompt,
-                            reference_images=refs,
-                            image_size=image_size,
-                            aspect_ratio=aspect_ratio,
-                        )
-                    except (AttributeError, NotImplementedError):
-                        if self.api_mode == "interactions":
-                            raise
-                        use_interactions = False
-                        img = self._call_generate_content(
-                            input_image=input_image,
-                            prompt=prompt,
-                            reference_images=refs,
-                            image_size=image_size,
-                            aspect_ratio=aspect_ratio,
-                        )
+                    img = self._call_interactions(
+                        input_image=input_image,
+                        prompt=prompt,
+                        reference_images=refs,
+                        image_size=image_size,
+                        aspect_ratio=aspect_ratio,
+                    )
                 else:
                     img = self._call_generate_content(
                         input_image=input_image,
@@ -213,7 +259,6 @@ class NanoBananaClient:
             },
         )
 
-        # Support both resp.output_image and resp.interaction.output_image shapes
         out_img = getattr(resp, "output_image", None)
         if out_img is None and hasattr(resp, "interaction"):
             out_img = getattr(resp.interaction, "output_image", None)
@@ -222,7 +267,6 @@ class NanoBananaClient:
             img_bytes = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
             return Image.open(io.BytesIO(img_bytes))
 
-        # Fallback: inspect outputs list if SDK returns structured outputs
         outputs = getattr(resp, "outputs", None) or []
         for item in outputs:
             data = getattr(item, "data", None)
@@ -273,3 +317,11 @@ class NanoBananaClient:
                     return Image.open(io.BytesIO(img_bytes))
 
         raise RuntimeError("generate_content response contained no inline image data")
+
+
+def write_batch_jsonl(entries: list[dict[str, Any]], dst: Path) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with dst.open("w", encoding="utf-8") as fh:
+        for entry in entries:
+            fh.write(json.dumps(entry) + "\n")
+    return dst

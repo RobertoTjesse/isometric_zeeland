@@ -1,4 +1,4 @@
-"""Seam-conditioned Nano Banana painting loop with pilot review and resumable state."""
+"""Seam-conditioned Nano Banana painter with automated QC, hard spend cap, and Batch API support."""
 
 from __future__ import annotations
 
@@ -12,8 +12,15 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .gemini_client import ApiMode, NanoBananaClient
+from .gemini_client import (
+    ApiMode,
+    NanoBananaClient,
+    build_batch_request_entry,
+    extract_image_from_batch_response,
+    write_batch_jsonl,
+)
 from .presets import CITY_PRESETS, build_tile_prompt
+from .qc import QCThresholds, check_painted_tile, save_rejected_contact_sheet
 
 
 def composite_neighbor_overlaps(
@@ -21,12 +28,7 @@ def composite_neighbor_overlaps(
     neighbors: dict[str, Image.Image],
     overlap: int,
 ) -> tuple[Image.Image, bool]:
-    """Overlay already-painted neighbor strips onto the raw tile's overlap borders.
-
-    `neighbors` maps cardinal direction ("top", "bottom", "left", "right") to the
-    already-painted adjacent tile. Overlapping corners (e.g. top + left) are
-    smoothly averaged so there is no hard corner jump in the conditioned input.
-    """
+    """Overlay already-painted neighbor strips onto the raw tile's overlap borders."""
     if not neighbors or overlap <= 0:
         return raw_tile.convert("RGB"), False
 
@@ -86,10 +88,8 @@ def bfs_tile_order(
                     q.append(nxt)
 
     _expand(anchors)
-    # Any disconnected land islands (e.g., across a bay) are expanded from their top-left tile
     while remaining:
-        nxt_seed = min(remaining)
-        _expand([nxt_seed])
+        _expand([min(remaining)])
     return order
 
 
@@ -127,6 +127,19 @@ def _parse_tile_spec(spec: str) -> tuple[int, int]:
     return int(parts[0]), int(parts[1])
 
 
+def _resolve_city_prompt(
+    city_name: str,
+    prompt_file: Path | None,
+) -> tuple[str, str]:
+    preset = CITY_PRESETS.get(city_name)
+    sea_hex = preset.sea_hex if preset else "#6fa8b8"
+    if prompt_file:
+        return prompt_file.read_text(encoding="utf-8").strip(), sea_hex
+    if preset:
+        return preset.style_prompt, sea_hex
+    raise ValueError(f"Unknown city preset '{city_name}'; pass --prompt-file or use one of {list(CITY_PRESETS)}")
+
+
 def paint_tiles(
     work_dir: Path,
     *,
@@ -141,11 +154,16 @@ def paint_tiles(
     style_ref: Path | None = None,
     condition_neighbors: bool = True,
     paint_water: bool = False,
+    enable_qc: bool = True,
+    max_qc_retries: int = 3,
+    qc_thresholds: QCThresholds | None = None,
+    max_usd: float | None = None,
+    cost_per_call: float = 0.14,
     force: bool = False,
     dry_run: bool = False,
     delay_s: float = 0.4,
 ) -> dict[str, Any]:
-    """Paint captured tiles using Gemini Nano Banana 3 with seam conditioning."""
+    """Paint captured tiles using Gemini Nano Banana 3 with automated QC and hard spend cap."""
     work_dir = work_dir.resolve()
     manifest_path = work_dir / "manifest.json"
     if not manifest_path.exists():
@@ -155,25 +173,21 @@ def paint_tiles(
     tile_size: int = manifest["tile_size"]
     overlap: int = manifest["overlap"]
     city_name = city or manifest.get("city", "middelburg")
+    city_prompt, sea_hex = _resolve_city_prompt(city_name, prompt_file)
 
-    if prompt_file:
-        city_prompt = prompt_file.read_text(encoding="utf-8").strip()
-    elif city_name in CITY_PRESETS:
-        city_prompt = CITY_PRESETS[city_name].style_prompt
-    else:
-        raise ValueError(f"Unknown city preset '{city_name}'; pass --prompt-file or use one of {list(CITY_PRESETS)}")
-
-    by_rc: dict[tuple[int, int], dict[str, Any]] = {
-        (t["row"], t["col"]): t for t in manifest["tiles"]
-    }
-
+    by_rc: dict[tuple[int, int], dict[str, Any]] = {(t["row"], t["col"]): t for t in manifest["tiles"]}
     eligible = {
         rc
         for rc, t in by_rc.items()
         if t["kind"] == "paint" or (paint_water and t["kind"] == "water")
     }
 
-    # Resolve target tile list
+    painted_dir = work_dir / "painted"
+    cond_dir = work_dir / "conditioned"
+    review_dir = work_dir / "pilot_review"
+    reject_dir = work_dir / "rejected"
+    painted_dir.mkdir(parents=True, exist_ok=True)
+
     if selected_tiles:
         anchors = [_parse_tile_spec(s) for s in selected_tiles]
         missing = [rc for rc in anchors if rc not in by_rc]
@@ -181,8 +195,7 @@ def paint_tiles(
             raise ValueError(f"Requested tile(s) not in manifest: {missing}")
         ordered = anchors
     elif pilot_count is not None:
-        rec_pilots = [tuple(p) for p in manifest.get("recommended_pilots", [])]
-        rec_pilots = [rc for rc in rec_pilots if rc in eligible]
+        rec_pilots = [tuple(p) for p in manifest.get("recommended_pilots", []) if tuple(p) in eligible]
         if len(rec_pilots) < pilot_count:
             ranked = sorted(eligible, key=lambda rc: by_rc[rc]["detail_score"], reverse=True)
             for rc in ranked:
@@ -190,8 +203,6 @@ def paint_tiles(
                     rec_pilots.append(rc)
         ordered = rec_pilots[:pilot_count]
     else:
-        # Anchor BFS at already-painted tiles (e.g. approved pilot) or densest tile
-        painted_dir = work_dir / "painted"
         existing_painted = [
             rc for rc in eligible if (painted_dir / f"r{rc[0]:03d}_c{rc[1]:03d}.png").exists()
         ]
@@ -202,19 +213,16 @@ def paint_tiles(
             anchors = rec[:1] if rec else [max(eligible, key=lambda rc: by_rc[rc]["detail_score"])]
         ordered = bfs_tile_order(eligible, anchors)
 
-    painted_dir = work_dir / "painted"
-    cond_dir = work_dir / "conditioned"
-    review_dir = work_dir / "pilot_review"
-    painted_dir.mkdir(parents=True, exist_ok=True)
-
     state_path = work_dir / "paint_state.json"
     state: dict[str, Any] = (
         json.loads(state_path.read_text(encoding="utf-8"))
         if state_path.exists()
-        else {"model": model, "api_mode": api_mode, "painted": {}}
+        else {"model": model, "api_mode": api_mode, "calls": 0, "estimated_usd": 0.0, "painted": {}, "rejected": {}}
     )
+    state.setdefault("calls", 0)
+    state.setdefault("estimated_usd", 0.0)
+    state.setdefault("rejected", {})
 
-    # Auto-resolve style reference if not explicitly passed
     style_img: Image.Image | None = None
     if style_ref is not None:
         style_img = Image.open(style_ref).convert("RGB")
@@ -228,10 +236,11 @@ def paint_tiles(
         for rc in ordered
         if force or not (painted_dir / f"r{rc[0]:03d}_c{rc[1]:03d}.png").exists()
     ]
+    est_run_usd = len(to_run) * (0.0 if api_mode == "mock" else cost_per_call)
     print(
         f"[paint] City={city_name}, model={model}, api={api_mode}, "
-        f"planned={len(ordered)}, remaining={len(to_run)}, overlap={overlap}px, "
-        f"neighbor_conditioning={condition_neighbors}"
+        f"planned={len(ordered)}, remaining={len(to_run)}, qc={enable_qc}, "
+        f"est_cost=${est_run_usd:.2f}" + (f", cap=${max_usd:.2f}" if max_usd is not None else "")
     )
 
     if dry_run:
@@ -246,23 +255,28 @@ def paint_tiles(
         print("--- SAMPLE PROMPT ---")
         print(sample_prompt)
         print("---------------------")
-        return {"dry_run": True, "remaining": len(to_run), "order": [list(rc) for rc in to_run]}
+        return {
+            "dry_run": True,
+            "remaining": len(to_run),
+            "estimated_usd": round(est_run_usd, 2),
+            "order": [list(rc) for rc in to_run],
+        }
 
-    client = NanoBananaClient(
-        model=model,
-        api_mode=api_mode,
-        env_file=env_file,
-    )
-
+    client = NanoBananaClient(model=model, api_mode=api_mode, env_file=env_file)
+    run_spent_usd = 0.0
+    reject_sheet_entries: list[tuple[str, Path, str]] = []
     done_count = 0
+
     for idx, (r, c) in enumerate(to_run, start=1):
         rec = by_rc[(r, c)]
-        raw_path = work_dir / rec["raw_file"]
+        raw_img = Image.open(work_dir / rec["raw_file"]).convert("RGB")
+        depth_img = (
+            Image.open(work_dir / rec["depth_file"])
+            if rec.get("depth_file") and (work_dir / rec["depth_file"]).exists()
+            else None
+        )
         out_path = painted_dir / f"r{r:03d}_c{c:03d}.png"
 
-        raw_img = Image.open(raw_path).convert("RGB")
-
-        # Gather already-painted cardinal neighbors for overlap conditioning
         neighbors: dict[str, Image.Image] = {}
         if condition_neighbors:
             for direction, (nr, nc) in (
@@ -291,45 +305,220 @@ def paint_tiles(
             extra_instructions=extra_instructions,
         )
 
-        t0 = time.monotonic()
-        print(
-            f"  [{idx}/{len(to_run)}] Painting r{r:03d}_c{c:03d} "
-            f"(neighbors={list(neighbors.keys()) or 'none'}, style_ref={'yes' if style_img else 'no'})..."
-        )
-        painted_img = client.repaint(
-            input_image=input_img,
-            prompt=prompt,
-            reference_images=refs,
-            target_size=(tile_size, tile_size),
-            aspect_ratio="1:1",
-        )
-        _atomic_save_png(painted_img, out_path)
-        elapsed = time.monotonic() - t0
+        attempts = max(1, max_qc_retries) if enable_qc else 1
+        accepted_img: Image.Image | None = None
+        last_qc = None
+        stopped_on_cap = False
 
-        # Lock first painted tile as persistent style reference if none was set yet
-        if style_img is None:
-            style_img = painted_img.copy()
-            state["style_ref"] = str(out_path)
+        for attempt in range(1, attempts + 1):
+            call_cost = 0.0 if api_mode == "mock" else cost_per_call
+            if max_usd is not None and (run_spent_usd + call_cost) > max_usd + 1e-9:
+                print(
+                    f"[paint] HARD SPEND CAP reached (${run_spent_usd:.2f} / ${max_usd:.2f}). "
+                    "Stopping cleanly; re-run later to resume."
+                )
+                stopped_on_cap = True
+                break
 
-        # Save side-by-side comparison during pilot runs or for the first 2 tiles
-        if pilot_count is not None or selected_tiles is not None or idx <= 2:
-            save_comparison(raw_img, painted_img, review_dir / f"r{r:03d}_c{c:03d}_compare.png")
+            t0 = time.monotonic()
+            print(
+                f"  [{idx}/{len(to_run)}] Painting r{r:03d}_c{c:03d} attempt {attempt}/{attempts} "
+                f"(neighbors={list(neighbors.keys()) or 'none'}, style_ref={'yes' if style_img else 'no'})..."
+            )
+            candidate = client.repaint(
+                input_image=input_img,
+                prompt=prompt,
+                reference_images=refs,
+                target_size=(tile_size, tile_size),
+                aspect_ratio="1:1",
+            )
+            elapsed = time.monotonic() - t0
+            run_spent_usd += call_cost
+            state["calls"] = int(state.get("calls", 0)) + 1
+            state["estimated_usd"] = round(float(state.get("estimated_usd", 0.0)) + call_cost, 4)
 
-        state["model"] = model
-        state["api_mode"] = api_mode
-        state["painted"][f"{r},{c}"] = {
-            "file": str(out_path.relative_to(work_dir)),
-            "neighbors": list(neighbors.keys()),
-            "elapsed_s": round(elapsed, 2),
-        }
+            if enable_qc:
+                qc = check_painted_tile(
+                    raw_img,
+                    candidate,
+                    depth=depth_img,
+                    sea_hex=sea_hex,
+                    thresholds=qc_thresholds,
+                )
+                last_qc = qc
+                if qc.passed:
+                    accepted_img = candidate
+                    print(
+                        f"    -> QC PASS (shift={qc.shift_px}px, edge_corr={qc.edge_corr:.3f}, "
+                        f"water={qc.water_edge_ratio:.2f}, {elapsed:.1f}s)"
+                    )
+                    break
+                rej_path = reject_dir / f"r{r:03d}_c{c:03d}_try{attempt}.png"
+                _atomic_save_png(candidate, rej_path)
+                reason_str = "; ".join(qc.reasons)
+                reject_sheet_entries.append((f"r{r:03d}_c{c:03d} #{attempt}", rej_path, reason_str))
+                state["rejected"].setdefault(f"{r},{c}", []).append(qc.to_dict())
+                print(f"    -> QC REJECT ({reason_str}) [{elapsed:.1f}s]")
+            else:
+                accepted_img = candidate
+                print(f"    -> saved {out_path.name} ({elapsed:.1f}s)")
+                break
+
+            if delay_s > 0:
+                time.sleep(delay_s)
+
+        if stopped_on_cap:
+            state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+            break
+
+        if accepted_img is not None:
+            _atomic_save_png(accepted_img, out_path)
+            if style_img is None:
+                style_img = accepted_img.copy()
+                state["style_ref"] = str(out_path)
+            if pilot_count is not None or selected_tiles is not None or idx <= 2:
+                save_comparison(raw_img, accepted_img, review_dir / f"r{r:03d}_c{c:03d}_compare.png")
+
+            state["model"] = model
+            state["api_mode"] = api_mode
+            state["painted"][f"{r},{c}"] = {
+                "file": str(out_path.relative_to(work_dir)),
+                "neighbors": list(neighbors.keys()),
+                "qc": last_qc.to_dict() if last_qc else None,
+            }
+            done_count += 1
+        else:
+            print(f"    -> DROPPED r{r:03d}_c{c:03d} after {attempts} failed QC attempts")
+
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
-        done_count += 1
-        print(f"    -> saved {out_path.name} ({elapsed:.1f}s)")
-
         if delay_s > 0 and idx < len(to_run):
             time.sleep(delay_s)
 
-    print(f"[paint] Complete: painted {done_count} tile(s). Total painted: {len(state['painted'])}.")
-    if pilot_count is not None or selected_tiles is not None:
-        print(f"[paint] Inspect side-by-side previews in: {review_dir}")
+    if reject_sheet_entries:
+        sheet_path = save_rejected_contact_sheet(reject_sheet_entries, reject_dir / "rejected_contact_sheet.png")
+        print(f"[paint] Rejected contact sheet saved to {sheet_path}")
+
+    print(
+        f"[paint] Complete: accepted {done_count} tile(s), total accepted={len(state['painted'])}, "
+        f"cumulative calls={state['calls']}, est_usd=${state['estimated_usd']:.2f}."
+    )
     return state
+
+
+def export_batch_requests(
+    work_dir: Path,
+    out_jsonl: Path,
+    *,
+    city: str | None = None,
+    prompt_file: Path | None = None,
+    style_ref: Path | None = None,
+    max_tiles: int | None = None,
+    seed_step: int = 1,
+) -> dict[str, Any]:
+    """Export independent teacher tiles as a Gemini Batch API JSONL file (50% cost)."""
+    work_dir = work_dir.resolve()
+    manifest = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
+    tile_size: int = manifest["tile_size"]
+    city_name = city or manifest.get("city", "middelburg")
+    city_prompt, _ = _resolve_city_prompt(city_name, prompt_file)
+
+    style_img = Image.open(style_ref).convert("RGB") if style_ref else None
+    refs = (
+        [("STYLE REFERENCE TILE (match this exact illustration style and palette):", style_img)]
+        if style_img is not None
+        else []
+    )
+    prompt = build_tile_prompt(city_prompt, has_style_ref=style_img is not None, has_neighbor_strip=False)
+
+    candidates = [t for t in manifest["tiles"] if t["kind"] == "paint"]
+    # Sort by detail_score descending and sample evenly so the teacher dataset covers dense + sparse areas
+    candidates.sort(key=lambda t: t["detail_score"], reverse=True)
+    if seed_step > 1:
+        candidates = candidates[::seed_step]
+    if max_tiles is not None:
+        candidates = candidates[:max_tiles]
+
+    entries = []
+    for t in candidates:
+        key = f"r{t['row']:03d}_c{t['col']:03d}"
+        raw_img = Image.open(work_dir / t["raw_file"]).convert("RGB")
+        entries.append(
+            build_batch_request_entry(
+                key=key,
+                input_image=raw_img,
+                prompt=prompt,
+                reference_images=refs,
+                target_size=(tile_size, tile_size),
+                aspect_ratio="1:1",
+            )
+        )
+
+    write_batch_jsonl(entries, out_jsonl)
+    print(f"[batch] Wrote {len(entries)} Gemini Batch API requests to {out_jsonl}")
+    return {"jsonl": str(out_jsonl), "count": len(entries)}
+
+
+def import_batch_responses(
+    work_dir: Path,
+    responses_jsonl: Path,
+    *,
+    city: str | None = None,
+    enable_qc: bool = True,
+    qc_thresholds: QCThresholds | None = None,
+) -> dict[str, Any]:
+    """Import completed Gemini Batch API JSONL outputs into painted/ with automated QC."""
+    work_dir = work_dir.resolve()
+    manifest = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
+    tile_size: int = manifest["tile_size"]
+    city_name = city or manifest.get("city", "middelburg")
+    preset = CITY_PRESETS.get(city_name)
+    sea_hex = preset.sea_hex if preset else "#6fa8b8"
+
+    by_key = {f"r{t['row']:03d}_c{t['col']:03d}": t for t in manifest["tiles"]}
+    painted_dir = work_dir / "painted"
+    reject_dir = work_dir / "rejected"
+    painted_dir.mkdir(parents=True, exist_ok=True)
+
+    accepted = 0
+    rejected = 0
+    reject_entries: list[tuple[str, Path, str]] = []
+
+    for line in responses_jsonl.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        key = entry.get("key")
+        if key not in by_key:
+            continue
+        img = extract_image_from_batch_response(entry)
+        if img is None:
+            rejected += 1
+            continue
+        if img.size != (tile_size, tile_size):
+            img = img.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
+
+        rec = by_key[key]
+        raw_img = Image.open(work_dir / rec["raw_file"]).convert("RGB")
+        depth_img = (
+            Image.open(work_dir / rec["depth_file"])
+            if rec.get("depth_file") and (work_dir / rec["depth_file"]).exists()
+            else None
+        )
+
+        if enable_qc:
+            qc = check_painted_tile(raw_img, img, depth=depth_img, sea_hex=sea_hex, thresholds=qc_thresholds)
+            if not qc.passed:
+                rej_path = reject_dir / f"{key}_batch.png"
+                _atomic_save_png(img, rej_path)
+                reject_entries.append((key, rej_path, "; ".join(qc.reasons)))
+                rejected += 1
+                continue
+
+        _atomic_save_png(img, painted_dir / f"{key}.png")
+        accepted += 1
+
+    if reject_entries:
+        save_rejected_contact_sheet(reject_entries, reject_dir / "rejected_contact_sheet.png")
+
+    print(f"[batch] Imported {accepted} accepted tiles, {rejected} rejected tiles from {responses_jsonl}")
+    return {"accepted": accepted, "rejected": rejected}
