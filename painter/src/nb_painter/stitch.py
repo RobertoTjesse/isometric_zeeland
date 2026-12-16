@@ -378,12 +378,6 @@ const slider = document.getElementById("opacitySlider");
 if (slider) {
   slider.addEventListener("input", () => paintedLayer.setOpacity(parseFloat(slider.value)));
 }
-window.__paintedMap = map;
-window.__paintedMeta = META;
-</script>
-<script type="module">
-import { attachLiveLayer } from "../../live/live-layer.js";
-attachLiveLayer(window.__paintedMap, window.__paintedMeta, { networkUrl: "../data/live/network.json" }).catch(() => {});
 </script>
 </body>
 </html>
