@@ -9,7 +9,7 @@ Sources:
 Reproducible:  python3 scripts/fetch_data.py [--tiles-only|--bgt-only|--trees-only]
 All RD coordinates are EPSG:28992 (3DBAG glb are RD+NAP via the tile node matrix, ECEF).
 """
-import json, math, os, sys, time, urllib.request, urllib.parse, gzip
+import json, math, os, sys, time, urllib.request, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(ROOT, "data", "raw")
@@ -17,18 +17,24 @@ TILES = os.path.join(ROOT, "data", "3dbag")
 
 # page bbox in WGS84 (covers Vlissingen [3.545..3.605] and Middelburg [3.588..3.648] + margin)
 LON0, LAT0, LON1, LAT1 = 3.536, 51.418, 3.655, 51.523
-# acquisition bbox in RD New (slightly larger)
-XMIN, YMIN, XMAX, YMAX = 26400, 382200, 34600, 395000
+# acquisition bbox in RD New (widened so rotated RD corners strictly enclose WGS84 bbox)
+XMIN, YMIN, XMAX, YMAX = 26000, 382200, 35000, 395000
 
 UA = {"User-Agent": "zeeland-isometric/1.0 (open data, research)"}
-CTX = None
+
+def dump_json_atomic(obj, dst, **kwargs):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + ".part"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, **kwargs)
+    os.replace(tmp, dst)
 
 def get(url, timeout=120, retries=4):
     last = None
     for a in range(retries):
         try:
             req = urllib.request.Request(url, headers=UA)
-            return urllib.request.urlopen(req, timeout=timeout, context=CTX)
+            return urllib.request.urlopen(req, timeout=timeout)
         except Exception as e:  # noqa
             last = e
             time.sleep(2 * (a + 1))
@@ -76,7 +82,8 @@ def fetch_3dbag():
         fn = os.path.join(cache, uri.replace("/", "_"))
         if not os.path.exists(fn) or os.path.getsize(fn) < 100:
             save(BASE + uri, fn)
-        return json.load(open(fn))
+        with open(fn, encoding="utf-8") as f:
+            return json.load(f)
 
     leaves = []
 
@@ -97,11 +104,19 @@ def fetch_3dbag():
     ts = load_ts(TILESET)
     walk(ts["root"])
     os.makedirs(cache, exist_ok=True)
-    json.dump(ts, open(os.path.join(cache, "root.json"), "w"))
+    dump_json_atomic(ts, os.path.join(cache, "root.json"))
 
     def inside(l):
-        m = 0.004
-        return LON0 - m <= l["lon"] <= LON1 + m and LAT0 - m <= l["lat"] <= LAT1 + m
+        # Rectangle overlap using actual tile footprint (levels 6-7 span 2.5-5 km)
+        half_lat = (l["h"] / 2.0) / 111320.0
+        half_lon = (l["w"] / 2.0) / (111320.0 * math.cos(math.radians(l["lat"])))
+        m = 0.002
+        return (
+            l["lon"] + half_lon >= LON0 - m
+            and l["lon"] - half_lon <= LON1 + m
+            and l["lat"] + half_lat >= LAT0 - m
+            and l["lat"] - half_lat <= LAT1 + m
+        )
 
     sel = [l for l in leaves if inside(l)]
     print(f"3dbag: {len(leaves)} leaf tiles in NL, {len(sel)} in bbox", flush=True)
@@ -115,7 +130,7 @@ def fetch_3dbag():
                              w=round(l["w"], 1), h=round(l["h"], 1)))
         if k % 10 == 0:
             print(f"  {k+1}/{len(sel)} {name} {sz//1024} KB", flush=True)
-    json.dump(manifest, open(os.path.join(TILES, "tiles.json"), "w"))
+    dump_json_atomic(manifest, os.path.join(TILES, "tiles.json"))
     print(f"3dbag: {len(manifest)} glb tiles, {total/1e6:.1f} MB", flush=True)
     return len(manifest)
 
@@ -131,7 +146,8 @@ def fetch_bgt():
     for layer in LAYERS:
         dst = os.path.join(out, f"{layer}.geojson")
         if os.path.exists(dst) and os.path.getsize(dst) > 200:
-            feats = json.load(open(dst)).get("features", [])
+            with open(dst, encoding="utf-8") as f:
+                feats = json.load(f).get("features", [])
             counts[layer] = len(feats); print("bgt skip", layer, len(feats), flush=True); continue
         url = (f"{BGT}/{layer}/items?bbox={XMIN},{YMIN},{XMAX},{YMAX}")
         url += f"&bbox-crs={urllib.parse.quote(CRS, safe='')}&crs={urllib.parse.quote(CRS, safe='')}&limit=1000&f=json"
@@ -148,7 +164,7 @@ def fetch_bgt():
                 print(f"  bgt {layer} page {page} total {len(feats)}", flush=True)
             if page > 2000:
                 print("  ! page cap", layer); break
-        json.dump({"type": "FeatureCollection", "features": feats}, open(dst, "w"))
+        dump_json_atomic({"type": "FeatureCollection", "features": feats}, dst)
         counts[layer] = len(feats)
         print(f"bgt {layer}: {len(feats)} features ({page} pages)", flush=True)
     return counts
@@ -160,7 +176,9 @@ BOMEN = ("https://services.arcgis.com/zmBQLV64TsFvEpV0/ArcGIS/rest/services/"
 def fetch_trees():
     dst = os.path.join(RAW, "bomen.geojson")
     if os.path.exists(dst) and os.path.getsize(dst) > 2000:
-        print("bomen skip", flush=True); return len(json.load(open(dst))["features"])
+        with open(dst, encoding="utf-8") as f:
+            n = len(json.load(f)["features"])
+        print("bomen skip", flush=True); return n
     feats, offset = [], 0
     while True:
         q = (f"?where=1%3D1&geometry={XMIN},{YMIN},{XMAX},{YMAX}"
@@ -183,7 +201,7 @@ def fetch_trees():
         offset += len(fs)
         if offset > 200000:
             break
-    json.dump({"type": "FeatureCollection", "features": feats}, open(dst, "w"))
+    dump_json_atomic({"type": "FeatureCollection", "features": feats}, dst)
     print("bomen saved", len(feats), flush=True)
     return len(feats)
 
@@ -198,13 +216,17 @@ def main():
     if "all" in only or "--trees-only" in only:
         res["bomen"] = fetch_trees()
     meta_path = os.path.join(RAW, "acquisition_meta.json")
-    meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
+    if os.path.exists(meta_path):
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+    else:
+        meta = {}
     meta.update(res)
     meta.update({"bbox_rd": [XMIN, YMIN, XMAX, YMAX], "bbox_wgs84": [LON0, LAT0, LON1, LAT1],
                  "sources": {"3dbag": "v2025.09.03 LoD2.2 3D Tiles, CC BY 4.0",
                              "bgt": "PDOK BGT OGC API v1, CC0",
                              "bomen": "Bomen Zeeland ArcGIS FeatureServer/61"}})
-    json.dump(meta, open(meta_path, "w"), indent=1)
+    dump_json_atomic(meta, meta_path, indent=1)
     print("DONE", json.dumps(res)[:400])
 
 if __name__ == "__main__":

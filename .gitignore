@@ -4,3 +4,7 @@ data/3dbag/
 .DS_Store
 node_modules/
 __pycache__/
+*.tmp.png
+painter/.venv/
+painter/runs/
+
