@@ -334,14 +334,6 @@ def prep_city(city: str) -> Path:
                 "min_alt_m": 22.0,
                 "max_alt_m": 48.0,
             },
-            "hot_air_balloon": {
-                "enabled": True,
-                # Industrial docks / Buitenhaven east of Kanaal door Walcheren
-                "center": [3.5915, 51.4508],
-                "drift_x_m": 150.0,
-                "drift_y_m": 95.0,
-                "alt_m": 95.0,
-            },
             "ferry": {
                 "name": "Westerschelde Ferry",
                 # Vlissingen Buitenhaven ferry terminal heading SW across Westerschelde
@@ -358,7 +350,6 @@ def prep_city(city: str) -> Path:
     else:
         aerial = {
             "paragliders": {"enabled": False},
-            "hot_air_balloon": {"enabled": False},
         }
 
     # Real NS Intercity / Sprinter corridor cadence (every 30 min both ways on Vlissingen-Middelburg)

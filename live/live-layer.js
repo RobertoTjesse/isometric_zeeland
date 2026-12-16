@@ -62,7 +62,7 @@ export async function attachLiveLayer(map, meta, options = {}) {
     mkBtn("ov", "OV");
     mkBtn("traffic", "Verkeer & fietsers");
     mkBtn("wind", "Wind");
-    if (aerial.hasAerial) mkBtn("aerial", "Paragliders & ballon");
+    if (aerial.hasAerial) mkBtn("aerial", "Paragliders");
     hud.appendChild(row);
 
     statusEl = document.createElement("div");
@@ -123,7 +123,6 @@ export async function attachLiveLayer(map, meta, options = {}) {
 
     if (toggles.aerial && aerial.hasAerial) {
       aerial.drawParagliders(ctx, tSec, toScreen, scale, weather);
-      aerial.drawHotAirBalloon(ctx, tSec, toScreen, scale, isNight);
     }
 
     if (statusEl && now - lastStatusMs > 1500) {

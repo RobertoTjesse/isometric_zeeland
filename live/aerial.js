@@ -1,4 +1,4 @@
-// Wind streaks, drifting cloud shadows, Vlissingen ridge-soaring paragliders, and hot-air balloon.
+// Wind streaks, drifting cloud shadows, and Vlissingen ridge-soaring paragliders.
 import { preparePolyline, samplePolyline } from "./geo.js";
 
 const GLIDER_STYLES = [
@@ -12,9 +12,6 @@ const GLIDER_STYLES = [
 export function createAerialSystem(network, projector, mapWidthPx, mapHeightPx) {
   const pgCfg = network.aerial?.paragliders;
   const ridgePoly = pgCfg?.enabled && pgCfg.ridge ? preparePolyline(pgCfg.ridge, projector) : null;
-  const balCfg = network.aerial?.hot_air_balloon;
-  const balloonEnabled = Boolean(balCfg?.enabled && balCfg.center);
-  const balloonOriginPx = balloonEnabled ? projector.toCanvasPx(balCfg.center[0], balCfg.center[1], 0) : null;
 
   // Deterministic viewport-space wind streaks + drifting cloud patches
   const streaks = Array.from({ length: 42 }, (_, i) => ({
@@ -182,131 +179,9 @@ export function createAerialSystem(network, projector, mapWidthPx, mapHeightPx) 
     }
   }
 
-  function drawHotAirBalloon(ctx, timeSec, toScreen, scale, isNight) {
-    if (!balloonEnabled || !balloonOriginPx) return;
-    const dxPx = (balCfg.drift_x_m ?? 150) / projector.mpp;
-    const dyPx = (balCfg.drift_y_m ?? 95) / projector.mpp;
-    const gx = balloonOriginPx[0] + Math.sin(timeSec * 0.17) * dxPx;
-    const gy = balloonOriginPx[1] + Math.sin(timeSec * 0.34) * dyPx;
-
-    const cycle = (timeSec % 5.5) / 5.5;
-    const burner = cycle < 0.22 ? Math.sin((cycle / 0.22) * Math.PI) : 0;
-    const altM = (balCfg.alt_m ?? 95) + Math.sin(timeSec * 0.48) * 14 + burner * 3.5;
-    const sway = Math.sin(timeSec * 0.72) * 0.035;
-    const spriteS = Math.max(0.65, Math.min(2.4, scale * 2.2));
-
-    // 1. Soft elliptical ground shadow on industrial terrain
-    const [sdx, sdy] = projector.shadowOffsetPx(altM);
-    const [shX, shY] = toScreen(gx + sdx, gy + sdy);
-    ctx.save();
-    ctx.translate(shX, shY);
-    ctx.scale(spriteS, spriteS);
-    const shGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, 17);
-    shGrad.addColorStop(0, "rgba(55, 42, 28, 0.28)");
-    shGrad.addColorStop(1, "rgba(55, 42, 28, 0)");
-    ctx.fillStyle = shGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 17, 10, 0.15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // 2. Striped vintage hot-air balloon elevated along isometric +Z
-    const [airX, airY] = toScreen(gx, gy + altM * projector.upPxPerM);
-    ctx.save();
-    ctx.translate(airX, airY);
-    ctx.rotate(sway);
-    ctx.scale(spriteS, spriteS);
-
-    ctx.strokeStyle = "rgba(74, 58, 42, 0.65)";
-    ctx.lineWidth = 0.85;
-    ctx.beginPath();
-    ctx.moveTo(-3.4, 15.5); ctx.lineTo(-2.6, 22.5);
-    ctx.moveTo(3.4, 15.5);  ctx.lineTo(2.6, 22.5);
-    ctx.stroke();
-
-    ctx.fillStyle = "#9c7248";
-    ctx.strokeStyle = "#4a3623";
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.roundRect(-3.6, 22.2, 7.2, 5.4, 1.2);
-    ctx.fill();
-    ctx.stroke();
-
-    const glow = Math.max(burner, isNight ? 0.35 : 0);
-    if (glow > 0.05) {
-      const fGrad = ctx.createRadialGradient(0, 16.5, 0.5, 0, 14.5, 11 * glow + 3);
-      fGrad.addColorStop(0, `rgba(255, 244, 185, ${0.95 * glow})`);
-      fGrad.addColorStop(0.45, `rgba(255, 148, 46, ${0.75 * glow})`);
-      fGrad.addColorStop(1, "rgba(255, 120, 30, 0)");
-      ctx.fillStyle = fGrad;
-      ctx.beginPath();
-      ctx.arc(0, 15.2, 11 * glow + 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const traceEnvelope = () => {
-      ctx.beginPath();
-      ctx.moveTo(0, -25);
-      ctx.bezierCurveTo(17.5, -25, 20.5, -6, 13.5, 5.5);
-      ctx.bezierCurveTo(9.0, 12.2, 5.2, 14.8, 4.2, 16.4);
-      ctx.lineTo(-4.2, 16.4);
-      ctx.bezierCurveTo(-5.2, 14.8, -9.0, 12.2, -13.5, 5.5);
-      ctx.bezierCurveTo(-20.5, -6, -17.5, -25, 0, -25);
-      ctx.closePath();
-    };
-
-    ctx.save();
-    traceEnvelope();
-    ctx.fillStyle = "#c85a3a";
-    ctx.fill();
-    ctx.clip();
-
-    for (const g of [
-      { cx: -11.5, rx: 4.5, col: "#efe3c8" },
-      { cx: -5.2,  rx: 4.2, col: "#3c687e" },
-      { cx: 0.0,   rx: 4.3, col: "#e4a23c" },
-      { cx: 5.2,   rx: 4.2, col: "#efe3c8" },
-      { cx: 11.5,  rx: 4.5, col: "#b24c34" },
-    ]) {
-      ctx.fillStyle = g.col;
-      ctx.beginPath();
-      ctx.ellipse(g.cx, -4, g.rx, 24, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.fillStyle = "rgba(58, 44, 34, 0.22)";
-    ctx.fillRect(-22, -4.5, 44, 4.2);
-    ctx.fillStyle = "#fbf2dc";
-    ctx.fillRect(-22, -3.5, 44, 2.2);
-
-    if (glow > 0.05) {
-      const inner = ctx.createRadialGradient(0, 14, 1, 0, 4, 22);
-      inner.addColorStop(0, `rgba(255, 225, 130, ${0.70 * glow})`);
-      inner.addColorStop(0.55, `rgba(255, 150, 55, ${0.34 * glow})`);
-      inner.addColorStop(1, "rgba(255, 140, 40, 0)");
-      ctx.fillStyle = inner;
-      ctx.fillRect(-22, -26, 44, 46);
-    }
-
-    const shade = ctx.createRadialGradient(-7, -14, 2, 0, -4, 24);
-    shade.addColorStop(0, "rgba(255, 250, 236, 0.36)");
-    shade.addColorStop(0.55, "rgba(255, 250, 236, 0)");
-    shade.addColorStop(1, "rgba(48, 34, 22, 0.32)");
-    ctx.fillStyle = shade;
-    ctx.fillRect(-22, -26, 44, 46);
-    ctx.restore();
-
-    traceEnvelope();
-    ctx.strokeStyle = "rgba(68, 50, 35, 0.85)";
-    ctx.lineWidth = 1.05;
-    ctx.stroke();
-    ctx.restore();
-  }
-
   return {
-    hasAerial: Boolean(ridgePoly || balloonEnabled),
+    hasAerial: Boolean(ridgePoly),
     drawWind,
     drawParagliders,
-    drawHotAirBalloon,
   };
 }
