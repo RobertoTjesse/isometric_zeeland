@@ -8,7 +8,10 @@
   "has_raw_pyramid": true,
   "has_depth_pyramid": false,
   "projection": {
-    "origin": [3.57535, 51.4463],
+    "origin": [
+      3.57535,
+      51.446299999999994
+    ],
     "azimuth_deg": -45.0,
     "mpp": 0.5,
     "a_px": 11531.228,
