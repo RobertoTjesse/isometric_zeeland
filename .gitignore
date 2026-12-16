@@ -1,5 +1,6 @@
+# Build inputs (groot, opnieuw ophaalbaar met scripts/fetch_data.py)
 data/raw/
-data/3dbag/_tilesets/
+data/3dbag/
 .DS_Store
 node_modules/
 __pycache__/

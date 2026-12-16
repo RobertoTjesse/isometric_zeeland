@@ -111,7 +111,8 @@ def fetch_3dbag():
         dst = os.path.join(TILES, "tiles", name)
         sz = save(BASE + l["uri"], dst)
         total += sz
-        manifest.append(dict(file=name, uri=l["uri"], lon=round(l["lon"], 5), lat=round(l["lat"], 5)))
+        manifest.append(dict(file=name, uri=l["uri"], lon=round(l["lon"], 5), lat=round(l["lat"], 5),
+                             w=round(l["w"], 1), h=round(l["h"], 1)))
         if k % 10 == 0:
             print(f"  {k+1}/{len(sel)} {name} {sz//1024} KB", flush=True)
     json.dump(manifest, open(os.path.join(TILES, "tiles.json"), "w"))

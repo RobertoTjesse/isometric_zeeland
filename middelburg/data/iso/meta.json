@@ -1,0 +1,21 @@
+{
+ "city": "middelburg",
+ "bbox": [
+  3.5835,
+  51.4761,
+  3.6465,
+  51.522
+ ],
+ "center": [
+  3.615,
+  51.49905
+ ],
+ "n_trees": 28172,
+ "n_tiles": 26,
+ "tiles_manifest": "data/3dbag/tiles.json",
+ "sources": {
+  "3dbag": "v2025.09.03 LoD2.2 (CC BY 4.0)",
+  "bgt": "PDOK BGT (CC0)",
+  "bomen": "Bomen Zeeland"
+ }
+}

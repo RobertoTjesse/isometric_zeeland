@@ -1,0 +1,21 @@
+{
+ "city": "vlissingen",
+ "bbox": [
+  3.5439,
+  51.4233,
+  3.6068,
+  51.4693
+ ],
+ "center": [
+  3.57535,
+  51.446299999999994
+ ],
+ "n_trees": 2479,
+ "n_tiles": 23,
+ "tiles_manifest": "data/3dbag/tiles.json",
+ "sources": {
+  "3dbag": "v2025.09.03 LoD2.2 (CC BY 4.0)",
+  "bgt": "PDOK BGT (CC0)",
+  "bomen": "Bomen Zeeland"
+ }
+}
