@@ -316,24 +316,10 @@ def prep_city(city: str) -> Path:
         for ref, paths in sorted(bus_routes_by_ref.items())[:10]
     ]
 
-    # City-specific coastal/aerial presets (exact real WGS84 coordinates)
+    # City-specific maritime routes (Westerschelde Ferry for Vlissingen)
     aerial: dict[str, Any] = {}
     if city == "vlissingen":
         aerial = {
-            "paragliders": {
-                "enabled": True,
-                "count": 5,
-                # Nollestrand -> Badstrand dune ridge (SW coast of Vlissingen)
-                "ridge": [
-                    [3.5498, 51.4545],
-                    [3.5558, 51.4514],
-                    [3.5612, 51.4488],
-                    [3.5665, 51.4463],
-                    [3.5712, 51.4442],
-                ],
-                "min_alt_m": 22.0,
-                "max_alt_m": 48.0,
-            },
             "ferry": {
                 "name": "Westerschelde Ferry",
                 # Vlissingen Buitenhaven ferry terminal heading SW across Westerschelde
@@ -346,10 +332,6 @@ def prep_city(city: str) -> Path:
                 ],
                 "headway_min": 30,
             },
-        }
-    else:
-        aerial = {
-            "paragliders": {"enabled": False},
         }
 
     # Real NS Intercity / Sprinter corridor cadence (every 30 min both ways on Vlissingen-Middelburg)

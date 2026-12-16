@@ -1,9 +1,7 @@
-// Shared live-animation overlay controller for Vlissingen & Middelburg painted maps.
+// Shared live-animation overlay controller for Vlissingen & Middelburg painted maps (OV + tractors).
 import { createProjector } from "./geo.js";
-import { createWeatherState } from "./weather.js";
 import { createOVSystem } from "./ov.js";
 import { createGroundAgents } from "./agents.js";
-import { createAerialSystem } from "./aerial.js";
 
 export async function attachLiveLayer(map, meta, options = {}) {
   const networkUrl = options.networkUrl || "../data/live/network.json";
@@ -24,10 +22,8 @@ export async function attachLiveLayer(map, meta, options = {}) {
   }
 
   const projector = createProjector(meta.projection, meta.max_zoom);
-  const weather = createWeatherState(meta.projection.origin, projector);
   const ov = createOVSystem(network, projector, ovRealtimeUrl);
   const agents = createGroundAgents(network, projector);
-  const aerial = createAerialSystem(network, projector);
 
   const canvas = document.createElement("canvas");
   canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:450;";
@@ -37,7 +33,6 @@ export async function attachLiveLayer(map, meta, options = {}) {
   const toggles = {
     ov: true,
     tractors: true,
-    aerial: aerial.hasAerial,
   };
 
   const hud = document.querySelector(".hud");
@@ -58,7 +53,6 @@ export async function attachLiveLayer(map, meta, options = {}) {
     };
     mkBtn("ov", "OV");
     mkBtn("tractors", "Trekkers");
-    if (aerial.hasAerial) mkBtn("aerial", "Paragliders");
     hud.appendChild(row);
 
     statusEl = document.createElement("div");
@@ -110,10 +104,6 @@ export async function attachLiveLayer(map, meta, options = {}) {
       ov.draw(ctx, tSec, toScreen, scale, isNight);
     }
 
-    if (toggles.aerial && aerial.hasAerial) {
-      aerial.drawParagliders(ctx, tSec, toScreen, scale, weather);
-    }
-
     if (statusEl && now - lastStatusMs > 1500) {
       lastStatusMs = now;
       statusEl.textContent = `OV: ${ov.summary()} · ${agents.counts.tractors} trekkers`;
@@ -121,5 +111,5 @@ export async function attachLiveLayer(map, meta, options = {}) {
   }
 
   requestAnimationFrame(frame);
-  return { weather, ov, agents, aerial, toggles };
+  return { ov, agents, toggles };
 }
