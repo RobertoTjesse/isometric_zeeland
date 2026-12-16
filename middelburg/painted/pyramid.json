@@ -1,0 +1,9 @@
+{
+  "width": 21760,
+  "height": 12800,
+  "tile_px": 512,
+  "max_zoom": 6,
+  "format": "webp",
+  "total_tiles": 1471,
+  "has_raw_pyramid": true
+}
