@@ -15,15 +15,20 @@
   h1 { margin:0 0 6px; font:600 34px/1.15 Georgia, "Times New Roman", serif; letter-spacing:.2px; }
   .sub { margin:0 0 34px; opacity:.78; max-width:640px; }
   .kaarten { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:22px; }
-  a.kaart { display:block; color:inherit; text-decoration:none; background:var(--kaart); border:1px solid var(--rand);
+  .kaart { display:block; color:inherit; text-decoration:none; background:var(--kaart); border:1px solid var(--rand);
     border-radius:16px; overflow:hidden; box-shadow:0 6px 22px rgba(90,64,40,.12); transition:transform .15s ease, box-shadow .15s ease; }
-  a.kaart:hover { transform:translateY(-3px); box-shadow:0 10px 28px rgba(90,64,40,.2); }
-  .beeld { aspect-ratio:16/10; background:#e8dcc4 center/cover no-repeat; border-bottom:1px solid var(--rand); }
+  .kaart:hover { transform:translateY(-3px); box-shadow:0 10px 28px rgba(90,64,40,.2); }
+  .beeld { display:block; aspect-ratio:16/10; background:#e8dcc4 center/cover no-repeat; border-bottom:1px solid var(--rand); }
   .beeld img { width:100%; height:100%; object-fit:cover; display:block; }
   .tekst { padding:16px 18px 18px; }
   .tekst h2 { margin:0 0 4px; font:600 24px Georgia, serif; }
   .tekst p { margin:0; font-size:14px; opacity:.8; }
-  .tekst .ga { display:inline-block; margin-top:10px; color:var(--accent); font-weight:600; }
+  .tekst .acties { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .tekst a.ga { display:inline-block; padding:6px 12px; border-radius:999px; text-decoration:none; font-size:13px; font-weight:600;
+    background:var(--accent); color:#fffaf0; border:1px solid var(--accent); }
+  .tekst a.ga:hover { filter:brightness(1.06); }
+  .tekst a.ga.sec { background:#fffdf7; color:var(--inkt); border-color:var(--rand); font-weight:500; }
+  .tekst a.ga.sec:hover { background:#f6eedc; }
   footer { margin-top:38px; padding-top:14px; border-top:1px solid var(--rand); font-size:12px; opacity:.78; }
   footer a { color:inherit; }
 </style>
@@ -35,22 +40,28 @@
     en de gemeentelijke bomen. Verschuif, zoom en draai in stappen van 45°.</p>
 
   <div class="kaarten">
-    <a class="kaart" href="vlissingen/index.html">
-      <div class="beeld"><img src="docs/hero_vlissingen.png" alt="Isometrische kaart van Vlissingen" loading="lazy" onerror="this.remove()"></div>
+    <div class="kaart">
+      <a class="beeld" href="vlissingen/painted/painted.html"><img src="docs/hero_vlissingen.png" alt="Isometrische kaart van Vlissingen" loading="lazy" onerror="this.remove()"></a>
       <div class="tekst">
         <h2>Vlissingen</h2>
         <p>Boulevard, oude binnenstad en havens aan de Westerschelde · 23 3DBAG-tegels.</p>
-        <span class="ga">Open de kaart →</span>
+        <div class="acties">
+          <a class="ga" href="vlissingen/painted/painted.html">Geschilderde kaart →</a>
+          <a class="ga sec" href="vlissingen/index.html">3D-kaart →</a>
+        </div>
       </div>
-    </a>
-    <a class="kaart" href="middelburg/index.html">
-      <div class="beeld"><img src="docs/hero_middelburg.png" alt="Isometrische kaart van Middelburg" loading="lazy" onerror="this.remove()"></div>
+    </div>
+    <div class="kaart">
+      <a class="beeld" href="middelburg/painted/painted.html"><img src="docs/hero_middelburg.png" alt="Isometrische kaart van Middelburg" loading="lazy" onerror="this.remove()"></a>
       <div class="tekst">
         <h2>Middelburg</h2>
         <p>Abdij en Lange Jan, de singels en het Kanaal door Walcheren · 26 3DBAG-tegels.</p>
-        <span class="ga">Open de kaart →</span>
+        <div class="acties">
+          <a class="ga" href="middelburg/painted/painted.html">Geschilderde kaart →</a>
+          <a class="ga sec" href="middelburg/index.html">3D-kaart →</a>
+        </div>
       </div>
-    </a>
+    </div>
   </div>
 
   <footer>

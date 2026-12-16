@@ -290,11 +290,11 @@ _VIEWER_HTML = r"""<!doctype html>
   .hud p { margin:0 0 8px; font-size:11.5px; color:var(--dim); }
   .controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; }
   .controls input[type=range] { accent-color:var(--accent); width:110px; }
-  .controls button {
-    font:inherit; font-size:12px; padding:4px 10px; border-radius:999px;
+  .controls button, .controls a.nav {
+    font:inherit; font-size:12px; padding:4px 10px; border-radius:999px; text-decoration:none;
     border:1px solid var(--line); background:rgba(255,255,255,.75); color:var(--ink); cursor:pointer;
   }
-  .controls button:hover { background:#fff; }
+  .controls button:hover, .controls a.nav:hover { background:#fff; }
   .controls button.on { background:rgba(180,95,60,.16); border-color:rgba(180,95,60,.45); color:#7c3a20; }
   .credits {
     position:fixed; right:10px; bottom:10px; z-index:1000;
@@ -309,14 +309,16 @@ _VIEWER_HTML = r"""<!doctype html>
   <h1>__TITLE__</h1>
   <p>__SUBTITLE__</p>
   <div class="controls">
-    <button id="btnFit">Reset</button>
-    <button id="mDay" class="on">Day</button>
-    <button id="mGolden">Golden</button>
-    <button id="mNight">Night</button>
+    <a class="nav" href="../../index.html">← Overzicht</a>
+    <a class="nav" href="../index.html">3D-kaart</a>
+    <button id="btnFit">Passend</button>
+    <button id="mDay" class="on">Dag</button>
+    <button id="mGolden">Gouden uur</button>
+    <button id="mNight">Nacht</button>
     __COMPARE_CTRL__
   </div>
 </div>
-<div class="credits">Static WebP pyramid · AI-painted · Open geodata</div>
+<div class="credits">Statische WebP-piramide · AI-geschilderd (Nano Banana 3) · 3DBAG (CC BY 4.0) · PDOK BGT (CC0)</div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const META = __META_JSON__;
@@ -401,7 +403,7 @@ def write_static_viewer(
 
     compare_ctrl = (
         '<label style="display:flex;align-items:center;gap:5px;">'
-        '<span>3D</span><input id="opacitySlider" type="range" min="0" max="1" step="0.02" value="1"><span>Painted</span>'
+        '<span>3D</span><input id="opacitySlider" type="range" min="0" max="1" step="0.02" value="1"><span>Geschilderd</span>'
         "</label>"
         if has_raw_pyramid
         else ""
