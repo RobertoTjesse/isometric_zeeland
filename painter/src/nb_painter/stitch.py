@@ -1,4 +1,4 @@
-"""Multiband Laplacian tile stitching, WebP XYZ tile pyramid, and static painted.html viewer."""
+"""Multiband Laplacian stitching, WebP/Depth XYZ pyramids, and static painted.html v2 viewer."""
 
 from __future__ import annotations
 
@@ -24,13 +24,7 @@ def _make_tile_weights(
     has_bottom: bool,
     high_band_px: int = 16,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build (w_low, w_high) 2D weight masks for 2-band multiband blending.
-
-    - w_low ramps smoothly (cosine) across the full overlap width so subtle color or
-      exposure variations disappear seamlessly.
-    - w_high transitions sharply across `high_band_px` at the center of the overlap so
-      high-frequency ink lines, roofs, and windows never ghost or double-expose.
-    """
+    """Build (w_low, w_high) 2D weight masks for 2-band multiband blending."""
     ov = max(2, min(overlap, width // 2, height // 2))
     low_ramp = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, ov, dtype=np.float32))
 
@@ -133,6 +127,48 @@ def stitch_multiband(
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB")
 
 
+def stitch_depth(work_dir: Path, manifest: dict[str, Any]) -> Image.Image | None:
+    """Stitch 16-bit depth tiles using crisp central seams (no blur across building edges)."""
+    has_any = any(
+        t.get("depth_file") and (work_dir / t["depth_file"]).exists()
+        for t in manifest["tiles"]
+    )
+    if not has_any:
+        return None
+
+    cw = int(manifest["canvas_width"])
+    ch = int(manifest["canvas_height"])
+    ov = int(manifest["overlap"])
+    half = ov // 2
+
+    canvas = np.full((ch, cw), 65535, dtype=np.uint16)
+    present = {(t["row"], t["col"]) for t in manifest["tiles"]}
+
+    for t in manifest["tiles"]:
+        d_rel = t.get("depth_file")
+        if not d_rel or not (work_dir / d_rel).exists():
+            continue
+        r, c = t["row"], t["col"]
+        x, y = t["x_px"], t["y_px"]
+        tw, th = t["width"], t["height"]
+
+        arr = np.asarray(Image.open(work_dir / d_rel), dtype=np.uint16)
+        if arr.ndim == 3:
+            arr = arr[..., 0]
+        if arr.shape != (th, tw):
+            arr = np.asarray(Image.fromarray(arr).resize((tw, th), Image.Resampling.NEAREST), dtype=np.uint16)
+
+        # Crop inner ownership box so overlapping depth values stay sharp
+        x0 = half if (r, c - 1) in present else 0
+        x1 = tw - half if (r, c + 1) in present else tw
+        y0 = half if (r - 1, c) in present else 0
+        y1 = th - half if (r + 1, c) in present else th
+        canvas[y + y0 : y + y1, x + x0 : x + x1] = arr[y0:y1, x0:x1]
+
+    print(f"[stitch] Stitched 16-bit depth map {cw}x{ch} px")
+    return Image.fromarray(canvas)
+
+
 def build_webp_pyramid(
     image: Image.Image,
     tiles_dir: Path,
@@ -160,10 +196,8 @@ def build_webp_pyramid(
             x_dir = tiles_dir / str(z) / str(tx)
             x_dir.mkdir(parents=True, exist_ok=True)
             for ty in range(ny):
-                x0 = tx * tile_px
-                y0 = ty * tile_px
-                x1 = min(zw, x0 + tile_px)
-                y1 = min(zh, y0 + tile_px)
+                x0, y0 = tx * tile_px, ty * tile_px
+                x1, y1 = min(zw, x0 + tile_px), min(zh, y0 + tile_px)
                 crop = level_img.crop((x0, y0, x1, y1))
                 if crop.size != (tile_px, tile_px):
                     padded = Image.new("RGB", (tile_px, tile_px), bg_rgb)
@@ -184,6 +218,45 @@ def build_webp_pyramid(
     return meta
 
 
+def build_depth_pyramid(
+    depth_image: Image.Image,
+    tiles_dir: Path,
+    *,
+    tile_px: int = 512,
+) -> dict[str, Any]:
+    """Slice a 16-bit stitched depth map into a lossless PNG pyramid (`{z}/{x}/{y}.png`)."""
+    tiles_dir.mkdir(parents=True, exist_ok=True)
+    w, h = depth_image.size
+    max_dim = max(w, h)
+    max_zoom = max(0, math.ceil(math.log2(max(1.0, max_dim / tile_px))))
+
+    total_tiles = 0
+    for z in range(max_zoom, -1, -1):
+        scale = 2 ** (max_zoom - z)
+        zw = max(1, math.ceil(w / scale))
+        zh = max(1, math.ceil(h / scale))
+        level_img = depth_image if z == max_zoom else depth_image.resize((zw, zh), Image.Resampling.NEAREST)
+
+        nx = math.ceil(zw / tile_px)
+        ny = math.ceil(zh / tile_px)
+        for tx in range(nx):
+            x_dir = tiles_dir / str(z) / str(tx)
+            x_dir.mkdir(parents=True, exist_ok=True)
+            for ty in range(ny):
+                x0, y0 = tx * tile_px, ty * tile_px
+                x1, y1 = min(zw, x0 + tile_px), min(zh, y0 + tile_px)
+                crop = level_img.crop((x0, y0, x1, y1))
+                if crop.size != (tile_px, tile_px):
+                    padded = Image.new("I;16", (tile_px, tile_px), 65535)
+                    padded.paste(crop, (0, 0))
+                    crop = padded
+                crop.save(x_dir / f"{ty}.png", format="PNG")
+                total_tiles += 1
+
+    print(f"[pyramid] Generated {total_tiles} 16-bit depth PNG tiles across z=0..{max_zoom} in {tiles_dir}")
+    return {"width": w, "height": h, "tile_px": tile_px, "max_zoom": max_zoom, "format": "png16", "total_tiles": total_tiles}
+
+
 _VIEWER_HTML = r"""<!doctype html>
 <html lang="__LANG__">
 <head>
@@ -195,21 +268,25 @@ _VIEWER_HTML = r"""<!doctype html>
   :root { --ink:#3b2f25; --dim:#7a6a58; --paper:rgba(255,251,243,.92); --line:rgba(80,60,40,.18); --accent:#b45f3c; }
   html, body, #map { margin:0; width:100%; height:100%; background:#efe6d3; font:14px/1.4 ui-sans-serif,-apple-system,"Segoe UI",Inter,sans-serif; color:var(--ink); }
   .leaflet-container { background:#efe6d3; }
+  body.mood-golden #map .leaflet-tile-pane { filter: sepia(0.16) saturate(1.14) brightness(0.98) hue-rotate(-6deg); }
+  body.mood-night #map .leaflet-tile-pane { filter: brightness(0.46) contrast(1.14) saturate(0.88) hue-rotate(192deg); }
+  body.mood-night, body.mood-night .leaflet-container { background:#18202c; }
   .hud {
     position:fixed; top:12px; left:12px; z-index:1000;
     background:var(--paper); border:1px solid var(--line); border-radius:14px;
     padding:10px 14px; box-shadow:0 6px 24px rgba(70,45,20,.14);
-    backdrop-filter:blur(6px); max-width:min(360px, calc(100vw - 24px));
+    backdrop-filter:blur(6px); max-width:min(410px, calc(100vw - 24px));
   }
   .hud h1 { margin:0 0 4px; font-size:15.5px; font-weight:680; }
   .hud p { margin:0 0 8px; font-size:11.5px; color:var(--dim); }
-  .controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
-  .controls input[type=range] { accent-color:var(--accent); width:130px; }
+  .controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; }
+  .controls input[type=range] { accent-color:var(--accent); width:110px; }
   .controls button {
     font:inherit; font-size:12px; padding:4px 10px; border-radius:999px;
     border:1px solid var(--line); background:rgba(255,255,255,.75); color:var(--ink); cursor:pointer;
   }
   .controls button:hover { background:#fff; }
+  .controls button.on { background:rgba(180,95,60,.16); border-color:rgba(180,95,60,.45); color:#7c3a20; }
   .credits {
     position:fixed; right:10px; bottom:10px; z-index:1000;
     background:var(--paper); border:1px solid var(--line); border-radius:8px;
@@ -223,15 +300,17 @@ _VIEWER_HTML = r"""<!doctype html>
   <h1>__TITLE__</h1>
   <p>__SUBTITLE__</p>
   <div class="controls">
-    <button id="btnFit">Reset view</button>
+    <button id="btnFit">Reset</button>
+    <button id="mDay" class="on">Day</button>
+    <button id="mGolden">Golden</button>
+    <button id="mNight">Night</button>
     __COMPARE_CTRL__
   </div>
 </div>
-<div class="credits">Static WebP pyramid · AI-painted with Gemini Nano Banana 3 · Open geodata</div>
+<div class="credits">Static WebP pyramid · AI-painted · Open geodata</div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const META = __META_JSON__;
-const scale = Math.pow(2, META.max_zoom);
 const sw = L.CRS.Simple.pointToLatLng(L.point(0, META.height), META.max_zoom);
 const ne = L.CRS.Simple.pointToLatLng(L.point(META.width, 0), META.max_zoom);
 const bounds = L.latLngBounds(sw, ne);
@@ -247,35 +326,46 @@ const map = L.map("map", {
 });
 L.control.zoom({ position: "bottomleft" }).addTo(map);
 
-let rawLayer = null;
 if (META.has_raw_pyramid) {
-  rawLayer = L.tileLayer("tiles_raw/{z}/{x}/{y}.webp", {
-    tileSize: META.tile_px,
-    minZoom: 0,
-    maxNativeZoom: META.max_zoom,
-    maxZoom: META.max_zoom + 1,
-    bounds: bounds,
-    noWrap: true,
+  L.tileLayer("tiles_raw/{z}/{x}/{y}.webp", {
+    tileSize: META.tile_px, minZoom: 0, maxNativeZoom: META.max_zoom,
+    maxZoom: META.max_zoom + 1, bounds: bounds, noWrap: true,
   }).addTo(map);
 }
 
 const paintedLayer = L.tileLayer("tiles_painted/{z}/{x}/{y}.webp", {
-  tileSize: META.tile_px,
-  minZoom: 0,
-  maxNativeZoom: META.max_zoom,
-  maxZoom: META.max_zoom + 1,
-  bounds: bounds,
-  noWrap: true,
+  tileSize: META.tile_px, minZoom: 0, maxNativeZoom: META.max_zoom,
+  maxZoom: META.max_zoom + 1, bounds: bounds, noWrap: true,
 }).addTo(map);
 
-map.fitBounds(bounds);
+// Restore view from URL hash (#z/lat/lng) if present
+function restoreHash() {
+  const m = location.hash.match(/^#([0-9.]+)\/(-?[0-9.]+)\/(-?[0-9.]+)/);
+  if (m) { map.setView([parseFloat(m[2]), parseFloat(m[3])], parseFloat(m[1])); return true; }
+  return false;
+}
+if (!restoreHash()) map.fitBounds(bounds);
+
+map.on("moveend zoomend", () => {
+  const c = map.getCenter();
+  history.replaceState(null, "", `#${map.getZoom().toFixed(2)}/${c.lat.toFixed(2)}/${c.lng.toFixed(2)}`);
+});
+
 document.getElementById("btnFit").onclick = () => map.fitBounds(bounds);
+
+const moodBtns = { day: document.getElementById("mDay"), golden: document.getElementById("mGolden"), night: document.getElementById("mNight") };
+function setMood(mood) {
+  document.body.classList.remove("mood-golden", "mood-night");
+  if (mood !== "day") document.body.classList.add(`mood-${mood}`);
+  for (const [k, btn] of Object.entries(moodBtns)) btn.classList.toggle("on", k === mood);
+}
+moodBtns.day.onclick = () => setMood("day");
+moodBtns.golden.onclick = () => setMood("golden");
+moodBtns.night.onclick = () => setMood("night");
 
 const slider = document.getElementById("opacitySlider");
 if (slider) {
-  slider.addEventListener("input", () => {
-    paintedLayer.setOpacity(parseFloat(slider.value));
-  });
+  slider.addEventListener("input", () => paintedLayer.setOpacity(parseFloat(slider.value)));
 }
 </script>
 </body>
@@ -289,15 +379,16 @@ def write_static_viewer(
     *,
     city: str = "middelburg",
     has_raw_pyramid: bool = False,
+    has_depth_pyramid: bool = False,
 ) -> Path:
     """Write a zero-API-key static Leaflet CRS.Simple viewer (`painted.html`)."""
     preset = CITY_PRESETS.get(city)
     title = preset.title if preset else f"{city} · isometric illustrated map"
     lang = preset.language if preset else "en"
     subtitle = {
-        "es": "Arrastra para explorar · rueda o pellizco para zoom",
-        "nl": "Sleep om te verkennen · scroll of knijp om in te zoomen",
-    }.get(lang, "Drag to pan · scroll or pinch to zoom")
+        "es": "Arrastra para explorar · rueda o pellizco para zoom · URL guarda la vista",
+        "nl": "Sleep om te verkennen · scroll of knijp om in te zoomen · URL bewaart de uitsnede",
+    }.get(lang, "Drag to pan · scroll or pinch to zoom · URL remembers view")
 
     compare_ctrl = (
         '<label style="display:flex;align-items:center;gap:5px;">'
@@ -307,7 +398,11 @@ def write_static_viewer(
         else ""
     )
 
-    meta_payload = {**pyramid_meta, "has_raw_pyramid": has_raw_pyramid}
+    meta_payload = {
+        **pyramid_meta,
+        "has_raw_pyramid": has_raw_pyramid,
+        "has_depth_pyramid": has_depth_pyramid,
+    }
     html = (
         _VIEWER_HTML.replace("__LANG__", lang)
         .replace("__TITLE__", title)
@@ -330,9 +425,10 @@ def stitch_and_publish(
     tile_px: int = 512,
     webp_quality: int = 86,
     include_raw_layer: bool = True,
+    include_depth_layer: bool = True,
     pyramid_only: bool = False,
 ) -> dict[str, Any]:
-    """Stitch painted tiles, build WebP tile pyramid, and generate `painted.html`."""
+    """Stitch painted (+ raw + depth) tiles, build pyramids, and generate `painted.html`."""
     work_dir = work_dir.resolve()
     manifest = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
     city = manifest.get("city", "middelburg")
@@ -342,6 +438,7 @@ def stitch_and_publish(
 
     stitched_painted_path = work_dir / "stitched_painted.png"
     stitched_raw_path = work_dir / "stitched_raw.png"
+    stitched_depth_path = work_dir / "stitched_depth.png"
 
     if pyramid_only and stitched_painted_path.exists():
         painted_img = Image.open(stitched_painted_path).convert("RGB")
@@ -364,23 +461,33 @@ def stitch_and_publish(
         else:
             raw_img = stitch_multiband(work_dir, manifest, use_painted=False)
             raw_img.save(stitched_raw_path)
-        build_webp_pyramid(
-            raw_img,
-            out_site / "tiles_raw",
-            tile_px=tile_px,
-            quality=webp_quality,
-        )
+        build_webp_pyramid(raw_img, out_site / "tiles_raw", tile_px=tile_px, quality=webp_quality)
         has_raw = True
+
+    has_depth = False
+    if include_depth_layer:
+        depth_img = (
+            Image.open(stitched_depth_path)
+            if (pyramid_only and stitched_depth_path.exists())
+            else stitch_depth(work_dir, manifest)
+        )
+        if depth_img is not None:
+            if not (pyramid_only and stitched_depth_path.exists()):
+                depth_img.save(stitched_depth_path)
+            build_depth_pyramid(depth_img, out_site / "tiles_depth", tile_px=tile_px)
+            has_depth = True
 
     viewer_path = write_static_viewer(
         out_site,
         pyramid_meta,
         city=city,
         has_raw_pyramid=has_raw,
+        has_depth_pyramid=has_depth,
     )
     return {
         "stitched_painted": str(stitched_painted_path),
         "site_dir": str(out_site),
         "viewer": str(viewer_path),
         "pyramid": pyramid_meta,
+        "has_depth_pyramid": has_depth,
     }

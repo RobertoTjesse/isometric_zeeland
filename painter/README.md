@@ -1,9 +1,22 @@
-# Zeeland · schilderpipeline met Gemini Nano Banana 3
+# Zeeland · schilderpipeline v2 (Gemini Nano Banana 3 + QC + MultiDiffusion/LoRA)
 
-Deterministische WebGL-tegelcapture, geïllustreerde schilderpass met **`gemini-nano-banana-3`**,
-aparte monumenten-pass (**Lange Jan**, **Stadhuis Middelburg**, **Sint-Jacobskerk**, **Arsenaal**),
-multiband-stitcher en statische `painted.html`-viewer met WebP-tegelpiramide (zonder API-sleutel in
-de browser).
+Bouwt voort op de best practices uit **Zürich (`zurich.isomap.app`)**, **Basel**, **Tiny London**
+en **Isometric Toronto**:
+
+- **Techniek-gerichte prompts** (beschrijven *hoe* er getekend wordt, geen object-zelfstandige
+  naamwoorden die gehallucineerd worden, en geen stilstaande voertuigen).
+- **Deterministische capture (RGB + 16-bit dieptekaart `depth/`)** met pixel-stabiliteitscheck,
+  wereld-texel-gesnapte schaduwen en multi-hoek capture (`--angles -45,45,135,225`).
+- **Automatische QC (`qc.py`)**: FFT-fasecorrelatie (verschuiving ≤ 1.5 px), rand-uitlijning t.o.v.
+  RGB + dieptekaart, open-water hallucinatie-detectie (Westerschelde), helderheidsdrift en een
+  overzicht van afgekeurde tegels (`rejected/rejected_contact_sheet.png`).
+- **Harde uitgavenlimiet (`--max-usd`)** + **Gemini Batch API voor de halve prijs** (`batch-export`
+  / `batch-import`).
+- **LoRA-dataset export (`export-dataset`)** voor `ostris/ai-toolkit` (`Qwen-Image-2.1-Turbo`,
+  rank 32 — één getrainde Zeeland-LoRA werkt voor zowel Vlissingen als Middelburg!) + **MultiDiffusion
+  & RePaint (`nb_painter.joint.joint_denoise`)** voor nul naden per constructie.
+- **Statische `painted.html` v2**: WebP- en dieptepiramide, URL-hash (`#z/lat/lng`), Dag / Gouden uur
+  / Nacht-knoppen en 3D ↔ Geschilderd schuifregelaar.
 
 ## Installatie
 
@@ -15,77 +28,51 @@ uv run playwright install chromium
 
 ## Werkwijze (Middelburg of Vlissingen)
 
-### 1. Deterministische 3D-tegels renderen (`2048×2048 px`, `256 px` overlap)
+### 1. RGB + 16-bit dieptetegels renderen (`25 cm/px`)
 
 ```bash
-# Middelburg:
 uv run nb-paint capture \
   --repo ../middelburg \
   --out ./runs/middelburg \
-  --city middelburg \
-  --tile-size 2048 --overlap 256 --mpp 0.5
-
-# Vlissingen:
-uv run nb-paint capture \
-  --repo ../vlissingen \
-  --out ./runs/vlissingen \
-  --city vlissingen \
-  --tile-size 2048 --overlap 256 --mpp 0.5
+  --city middelburg --tile-size 2048 --overlap 256 --mpp 0.25
+# Of 4 kijkrichtingen tegelijk: --angles -45,45,135,225
 ```
 
-- Verbergt automatisch HUD en vignet.
-- Zet het schaduw-frustum vast op een wereld-texelraster om schaduwnaden tussen tegels te voorkomen.
-- Slaat puur water (zoals de Westerschelde) en lege marges automatisch over in `manifest.json` en
-  maakt een overzichtskaart `capture_grid.png`.
-
-### 2. Eerst 1–2 proeftegels schilderen en beoordelen
-
-```bash
-# Plan en prompt bekijken zonder API-calls:
-uv run nb-paint paint --work ./runs/middelburg --pilot 2 --dry-run
-
-# 2 proeftegels schilderen met Gemini Nano Banana 3:
-GEMINI_API_KEY=... uv run nb-paint paint --work ./runs/middelburg --pilot 2
-# (of met --env-file /pad/naar/.env)
-```
-
-Bekijk de vergelijkingen naast elkaar in `./runs/middelburg/pilot_review/*_compare.png`.
-
-### 3. Overige landtegels schilderen (naad-geconditioneerd)
+### 2. Proeftegels schilderen met automatische QC & harde budgetlimiet
 
 ```bash
 GEMINI_API_KEY=... uv run nb-paint paint \
-  --work ./runs/middelburg \
-  --style-ref ./runs/middelburg/painted/r00X_c00Y.png
+  --work ./runs/middelburg --pilot 2 --max-usd 2.0
 ```
 
-Breidt via BFS uit vanaf de goedgekeurde proeftegel, plakt reeds geschilderde overlapstroken van
-buurtegels direct op de invoertegel en houdt het palet gelijk met `--style-ref`. Volledig hervatbaar
-via `paint_state.json`.
+### 3. Overige tegels (direct of via Gemini Batch API tegen 50% kosten)
 
-### 4. Stitchen + WebP-tegelpiramide + statische `painted.html`
+```bash
+# Direct met buurtegel-conditionering + QC:
+GEMINI_API_KEY=... uv run nb-paint paint \
+  --work ./runs/middelburg \
+  --style-ref ./runs/middelburg/painted/r00X_c00Y.png \
+  --max-usd 15.0
+
+# Of als Batch API JSONL voor docent-paren (halve prijs):
+uv run nb-paint batch-export --work ./runs/middelburg --out ./runs/middelburg/batch_in.jsonl
+uv run nb-paint batch-import --work ./runs/middelburg --responses ./runs/middelburg/batch_out.jsonl
+```
+
+### 4. (Optioneel) Export voor `ostris/ai-toolkit` LoRA + MultiDiffusion
+
+```bash
+uv run nb-paint export-dataset --work ./runs/middelburg --out ./runs/middelburg/lora_dataset
+```
+
+### 5. Stitchen + WebP/dieptepiramide + `painted.html`
 
 ```bash
 uv run nb-paint stitch --work ./runs/middelburg --site-dir ./runs/middelburg/site
 python3 -m http.server 8766 -d ./runs/middelburg/site
-# open http://127.0.0.1:8766/painted.html
 ```
 
-### 5. Aparte close-up voor monumenten (bv. Lange Jan of Stadhuis)
-
-```bash
-GEMINI_API_KEY=... uv run nb-paint landmark \
-  --work ./runs/middelburg \
-  --name lange_jan \
-  --box 3200,2800,1200,1200 \
-  --ref-photo ./refs/lange_jan.jpg \
-  --style-ref ./runs/middelburg/painted/r00X_c00Y.png
-
-# Tegelpiramide verversen:
-uv run nb-paint stitch --work ./runs/middelburg --site-dir ./runs/middelburg/site --pyramid-only
-```
-
-## Lokale tests (zonder API-kosten)
+## Lokale tests
 
 ```bash
 uv run python -m unittest -v tests/test_pipeline.py
