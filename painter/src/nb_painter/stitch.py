@@ -376,6 +376,12 @@ const slider = document.getElementById("opacitySlider");
 if (slider) {
   slider.addEventListener("input", () => paintedLayer.setOpacity(parseFloat(slider.value)));
 }
+window.__paintedMap = map;
+window.__paintedMeta = META;
+</script>
+<script type="module">
+import { attachLiveLayer } from "../../live/live-layer.js";
+attachLiveLayer(window.__paintedMap, window.__paintedMeta, { networkUrl: "../data/live/network.json" }).catch(() => {});
 </script>
 </body>
 </html>
@@ -389,6 +395,7 @@ def write_static_viewer(
     city: str = "middelburg",
     has_raw_pyramid: bool = False,
     has_depth_pyramid: bool = False,
+    projection: dict[str, Any] | None = None,
 ) -> Path:
     """Write a zero-API-key static Leaflet CRS.Simple viewer (`painted.html`)."""
     preset = CITY_PRESETS.get(city)
@@ -412,6 +419,8 @@ def write_static_viewer(
         "has_raw_pyramid": has_raw_pyramid,
         "has_depth_pyramid": has_depth_pyramid,
     }
+    if projection is not None:
+        meta_payload["projection"] = projection
     html = (
         _VIEWER_HTML.replace("__LANG__", lang)
         .replace("__TITLE__", title)
@@ -507,12 +516,29 @@ def stitch_and_publish(
             build_depth_pyramid(depth_img, out_site / "tiles_depth", tile_px=tile_px)
             has_depth = True
 
+    projection = None
+    if manifest.get("tiles") and manifest.get("repo_dir"):
+        try:
+            meta_city = json.loads((Path(manifest["repo_dir"]) / "data/iso/meta.json").read_text(encoding="utf-8"))
+            t0 = manifest["tiles"][0]
+            mpp = float(manifest["mpp"])
+            projection = {
+                "origin": meta_city["center"],
+                "azimuth_deg": float(manifest.get("azimuth_deg", -45.0)),
+                "mpp": mpp,
+                "a_px": round(t0["x_px"] + t0["width"] / 2.0 - t0["cam_u"] / mpp, 4),
+                "b_px": round(t0["y_px"] + t0["height"] / 2.0 + t0["cam_v"] / mpp, 4),
+            }
+        except Exception:  # noqa: BLE001
+            projection = None
+
     viewer_path = write_static_viewer(
         out_site,
         pyramid_meta,
         city=city,
         has_raw_pyramid=has_raw,
         has_depth_pyramid=has_depth,
+        projection=projection,
     )
     return {
         "stitched_painted": str(stitched_painted_path),
