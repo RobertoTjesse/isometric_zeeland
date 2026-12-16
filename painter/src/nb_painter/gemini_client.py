@@ -121,14 +121,9 @@ class NanoBananaClient:
         image_size = _size_bucket(max(w, h))
         refs = reference_images or []
 
-        use_interactions = (
-            self.api_mode == "interactions"
-            or (
-                self.api_mode == "auto"
-                and self.model.startswith("gemini-nano-banana")
-                and hasattr(self._client, "interactions")
-            )
-        )
+        # De interacties-API accepteert in v1 geen image/png in response_format; generate_content werkt
+        # wel met hetzelfde model en levert PNG. Daarom alleen nog 'interactions' als expliciet gevraagd.
+        use_interactions = self.api_mode == "interactions"
 
         last_err: Exception | None = None
         for attempt in range(self.max_retries):
