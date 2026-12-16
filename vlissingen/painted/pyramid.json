@@ -6,5 +6,12 @@
   "format": "webp",
   "total_tiles": 1968,
   "has_raw_pyramid": true,
-  "has_depth_pyramid": false
+  "has_depth_pyramid": false,
+  "projection": {
+    "origin": [3.57535, 51.4463],
+    "azimuth_deg": -45.0,
+    "mpp": 0.5,
+    "a_px": 11531.228,
+    "b_px": 9712.85
+  }
 }

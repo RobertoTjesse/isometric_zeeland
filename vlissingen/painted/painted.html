@@ -53,7 +53,7 @@
 <div class="credits">Statische WebP-piramide · AI-geschilderd (Nano Banana 3) · 3DBAG (CC BY 4.0) · PDOK BGT (CC0)</div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const META = {"width": 25344, "height": 14592, "tile_px": 512, "max_zoom": 6, "format": "webp", "total_tiles": 1968, "has_raw_pyramid": true, "has_depth_pyramid": false};
+const META = {"width": 25344, "height": 14592, "tile_px": 512, "max_zoom": 6, "format": "webp", "total_tiles": 1968, "has_raw_pyramid": true, "has_depth_pyramid": false, "projection": {"origin": [3.57535, 51.4463], "azimuth_deg": -45.0, "mpp": 0.5, "a_px": 11531.228, "b_px": 9712.85}};
 const sw = L.CRS.Simple.pointToLatLng(L.point(0, META.height), META.max_zoom);
 const ne = L.CRS.Simple.pointToLatLng(L.point(META.width, 0), META.max_zoom);
 const bounds = L.latLngBounds(sw, ne);
@@ -110,6 +110,12 @@ const slider = document.getElementById("opacitySlider");
 if (slider) {
   slider.addEventListener("input", () => paintedLayer.setOpacity(parseFloat(slider.value)));
 }
+window.__paintedMap = map;
+window.__paintedMeta = META;
+</script>
+<script type="module">
+import { attachLiveLayer } from "../../live/live-layer.js";
+attachLiveLayer(window.__paintedMap, window.__paintedMeta, { networkUrl: "../data/live/network.json" });
 </script>
 </body>
 </html>
