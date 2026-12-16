@@ -179,11 +179,13 @@ def fetch_trees():
         with open(dst, encoding="utf-8") as f:
             n = len(json.load(f)["features"])
         print("bomen skip", flush=True); return n
+    # Let op: de Bomen_zeeland-laag (FeatureServer/61) heeft alleen de velden FID + gemeente —
+    # geen hoogte, kroon of soort. De hoogte in trees.json is daarom een deterministische schatting.
     feats, offset = [], 0
     while True:
         q = (f"?where=1%3D1&geometry={XMIN},{YMIN},{XMAX},{YMAX}"
              f"&geometryType=esriGeometryEnvelope&inSR=28992&spatialRel=esriSpatialRelIntersects"
-             f"&outFields=*&returnGeometry=true&outSR=28992&f=json"
+             f"&outFields=gemeente&returnGeometry=true&outSR=28992&f=json"
              f"&resultRecordCount=2000&resultOffset={offset}")
         d = get_json(BOMEN + q)
         if "error" in d:
