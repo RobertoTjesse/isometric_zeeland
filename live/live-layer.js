@@ -27,9 +27,8 @@ export async function attachLiveLayer(map, meta, options = {}) {
   const weather = createWeatherState(meta.projection.origin, projector);
   const ov = createOVSystem(network, projector, ovRealtimeUrl);
   const agents = createGroundAgents(network, projector);
-  const aerial = createAerialSystem(network, projector, meta.width, meta.height);
+  const aerial = createAerialSystem(network, projector);
 
-  // Mount single crisp HiDPI overlay canvas inside the Leaflet map container
   const canvas = document.createElement("canvas");
   canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:450;";
   map.getContainer().appendChild(canvas);
@@ -37,12 +36,10 @@ export async function attachLiveLayer(map, meta, options = {}) {
 
   const toggles = {
     ov: true,
-    traffic: true,
-    wind: true,
+    tractors: true,
     aerial: aerial.hasAerial,
   };
 
-  // Add compact live layer toggles + live wind/OV readout to the existing HUD
   const hud = document.querySelector(".hud");
   let statusEl = null;
   if (hud) {
@@ -60,8 +57,7 @@ export async function attachLiveLayer(map, meta, options = {}) {
       row.appendChild(b);
     };
     mkBtn("ov", "OV");
-    mkBtn("traffic", "Verkeer & fietsers");
-    mkBtn("wind", "Wind");
+    mkBtn("tractors", "Trekkers");
     if (aerial.hasAerial) mkBtn("aerial", "Paragliders");
     hud.appendChild(row);
 
@@ -97,7 +93,6 @@ export async function attachLiveLayer(map, meta, options = {}) {
     const tSec = (now - startMs) / 1000;
     const isNight = document.body.classList.contains("mood-night");
 
-    // Compute exact affine transform from stitched canvas px -> viewport CSS px
     const p0 = map.latLngToContainerPoint(projector.toLatLng(window.L, 0, 0));
     const p1 = map.latLngToContainerPoint(projector.toLatLng(window.L, 1000, 0));
     const scale = (p1.x - p0.x) / 1000;
@@ -107,18 +102,12 @@ export async function attachLiveLayer(map, meta, options = {}) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, wCss, hCss);
 
-    if (toggles.traffic) {
+    if (toggles.tractors) {
       agents.drawTractors(ctx, tSec, toScreen, scale, isNight);
-      agents.drawCars(ctx, tSec, toScreen, scale, isNight);
-      agents.drawBikers(ctx, tSec, toScreen, scale, isNight, weather);
     }
 
     if (toggles.ov) {
       ov.draw(ctx, tSec, toScreen, scale, isNight);
-    }
-
-    if (toggles.wind) {
-      aerial.drawWind(ctx, tSec, wCss, hCss, weather, isNight);
     }
 
     if (toggles.aerial && aerial.hasAerial) {
@@ -127,9 +116,7 @@ export async function attachLiveLayer(map, meta, options = {}) {
 
     if (statusEl && now - lastStatusMs > 1500) {
       lastStatusMs = now;
-      statusEl.textContent =
-        `Wind: ${weather.label()} · OV: ${ov.summary()} · ` +
-        `${agents.counts.cars} auto's · ${agents.counts.bikers} fietsers · ${agents.counts.tractors} trekkers`;
+      statusEl.textContent = `OV: ${ov.summary()} · ${agents.counts.tractors} trekkers`;
     }
   }
 
