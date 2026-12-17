@@ -1,10 +1,10 @@
 {
-  "width": 25344,
-  "height": 14592,
+  "width": 48640,
+  "height": 28928,
   "tile_px": 512,
-  "max_zoom": 6,
+  "max_zoom": 7,
   "format": "webp",
-  "total_tiles": 1968,
+  "total_tiles": 7296,
   "has_raw_pyramid": true,
   "has_depth_pyramid": false,
   "projection": {
@@ -13,8 +13,8 @@
       51.446299999999994
     ],
     "azimuth_deg": -45.0,
-    "mpp": 0.5,
-    "a_px": 11531.228,
-    "b_px": 9712.85
+    "mpp": 0.25,
+    "a_px": 22038.456,
+    "b_px": 19297.7
   }
 }
